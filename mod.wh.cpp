@@ -573,7 +573,7 @@ static void ShowAdapterMenu(HWND hwnd) {
     g_menuOpen = false;
     DestroyMenu(m);
     PostMessageW(owner, WM_NULL, 0, 0);
-    SetWindowPos(g_bar, g_floating ? HWND_TOPMOST : FindTray(), 0, 0, 0, 0,
+    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(g_bar, nullptr, FALSE);
     if (cmd == 1) {
@@ -884,7 +884,7 @@ static void DockBar() {
     if (cur.left != tr.left + x || cur.top != tr.top + y ||
         cur.right - cur.left != w || cur.bottom - cur.top != h ||
         !IsWindowVisible(g_bar))
-        SetWindowPos(g_bar, nullptr, tr.left + x, tr.top + y, w, h,
+        SetWindowPos(g_bar, HWND_TOPMOST, tr.left + x, tr.top + y, w, h,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER);
 }
 struct MonInfo { RECT full; RECT work; bool primary; };
@@ -1111,7 +1111,7 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 for (HWND w = GetWindow(g_bar, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
                     if (w == tray) { covered = true; break; }
                 if (covered)
-                    SetWindowPos(g_bar, tray, 0, 0, 0, 0,
+                    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
                                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
@@ -1143,7 +1143,7 @@ static DWORD WINAPI UiThread(LPVOID) {
     g_ctl = CreateWindowExW(0, cc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0,
                             nullptr, nullptr, inst, nullptr);
 
-    g_bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+    g_bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                             bc.lpszClassName, L"", WS_POPUP, 0, 0, 200, 40,
                             nullptr, nullptr, inst, nullptr);
 
