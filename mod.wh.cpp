@@ -970,6 +970,10 @@ static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: PaintBar(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_NCHITTEST:
+        if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000)
+            return HTTRANSPARENT;
+        break;
     case WM_RBUTTONUP: ShowAdapterMenu(hwnd); return 0;
     case WM_NOTIFY: {
         NMHDR* h = (NMHDR*)lp;
