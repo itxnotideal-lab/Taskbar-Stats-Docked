@@ -283,7 +283,7 @@ static void StopEtw() {
 }
 
 static void StartEtw() {
-    swprintf(g_sessionName, 64, L"TaskbarStatsDockedNet_%lu", GetCurrentProcessId());
+    wcscpy(g_sessionName, L"TaskbarStatsDockedNet");
     StopEtwByName(g_sessionName);
 
     size_t sz = sizeof(EVENT_TRACE_PROPERTIES) + 1024;
