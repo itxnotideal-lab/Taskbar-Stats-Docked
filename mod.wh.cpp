@@ -570,7 +570,7 @@ static void ShowAdapterMenu(HWND hwnd) {
     g_menuOpen = false;
     DestroyMenu(m);
     PostMessageW(owner, WM_NULL, 0, 0);
-    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+    s(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(g_bar, nullptr, FALSE);
     if (cmd == 1) {
@@ -881,8 +881,13 @@ static void DockBar() {
         x = edge - w - g.offX;
     }
     int y = (g.h > 0 ? (trayH - h) / 2 : g_tbPadT) + g.offY;
-    SetWindowPos(g_bar, HWND_TOPMOST, tr.left + x, tr.top + y, w, h,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER);
+    RECT cur;
+    GetWindowRect(g_bar, &cur);
+    if (cur.left != tr.left + x || cur.top != tr.top + y ||
+        cur.right - cur.left != w || cur.bottom - cur.top != h ||
+        !IsWindowVisible(g_bar))
+        SetWindowPos(g_bar, HWND_TOPMOST, tr.left + x, tr.top + y, w, h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER);
 }
 
 struct MonInfo { RECT full; RECT work; bool primary; };
