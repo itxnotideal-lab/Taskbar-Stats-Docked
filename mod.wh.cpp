@@ -1223,7 +1223,7 @@ static DWORD WINAPI UiThread(LPVOID) {
         tt.lpszText = g_tipText;
         SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&tt);
     }
-    g_hookThread = CreateThread(nullptr, 0, HookThread, nullptr, 0, &g_hookTid);
+    //g_hookThread = CreateThread(nullptr, 0, HookThread, nullptr, 0, &g_hookTid);
     LoadTotals();
     LoadAdapterSel();
 
