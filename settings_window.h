@@ -1,6 +1,7 @@
 #pragma once
 // Settings window: a plain Win32 window hosting WebView2 which shows settings.html.
 #include <windows.h>
+#include <dwmapi.h>
 #include <wrl.h>
 #include <string>
 #include <vector>
@@ -16,6 +17,16 @@ extern const unsigned int g_settingsHtmlLen;
 static HWND g_setWnd = nullptr;
 static ComPtr<ICoreWebView2Controller> g_wvController;
 static ComPtr<ICoreWebView2> g_wv;
+
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
 
 // Writes one key to settings.ini. Booleans are saved as true or false.
 static void SaveSettingRaw(const std::wstring& key, const std::wstring& val) {
@@ -104,7 +115,7 @@ static std::wstring BuildLoadScript() {
 
 static std::wstring HtmlPath() { return ExeDir() + L"settings.html"; }
 
-// Writes the embedded settings.html next to the exe on first run.
+// Writes the embedded settings.html next to the exe each time the window opens.
 static void EnsureHtmlFile() {
     std::wstring p = HtmlPath();
     HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
@@ -113,6 +124,29 @@ static void EnsureHtmlFile() {
     DWORD w;
     WriteFile(h, g_settingsHtml, g_settingsHtmlLen, &w, nullptr);
     CloseHandle(h);
+}
+
+// Dark title bar, matching the page colors.
+static void DarkTitleBar(HWND hwnd) {
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    COLORREF cap = RGB(25, 25, 25);
+    COLORREF txt = RGB(235, 235, 235);
+    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &cap, sizeof(cap));
+    DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &txt, sizeof(txt));
+}
+
+// Window size and position are remembered in state.ini.
+static void SaveWindowRect(HWND hwnd) {
+    WINDOWPLACEMENT wp = {};
+    wp.length = sizeof(wp);
+    if (!GetWindowPlacement(hwnd, &wp)) return;
+    RECT r = wp.rcNormalPosition;
+    Wh_SetIntValue(L"setWinX", r.left);
+    Wh_SetIntValue(L"setWinY", r.top);
+    Wh_SetIntValue(L"setWinW", r.right - r.left);
+    Wh_SetIntValue(L"setWinH", r.bottom - r.top);
+    Wh_SetIntValue(L"setWinMax", wp.showCmd == SW_SHOWMAXIMIZED ? 1 : 0);
 }
 
 static LRESULT CALLBACK SetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -124,7 +158,14 @@ static LRESULT CALLBACK SetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_wvController->put_Bounds(r);
         }
         return 0;
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* mm = (MINMAXINFO*)lp;
+        mm->ptMinTrackSize.x = 720;
+        mm->ptMinTrackSize.y = 480;
+        return 0;
+    }
     case WM_CLOSE:
+        SaveWindowRect(hwnd);
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
@@ -138,6 +179,7 @@ static LRESULT CALLBACK SetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 static void OpenSettingsWindow(HINSTANCE inst) {
     if (g_setWnd) {
+        if (IsIconic(g_setWnd)) ShowWindow(g_setWnd, SW_RESTORE);
         ShowWindow(g_setWnd, SW_SHOW);
         SetForegroundWindow(g_setWnd);
         return;
@@ -149,33 +191,53 @@ static void OpenSettingsWindow(HINSTANCE inst) {
         wc.lpfnWndProc = SetProc;
         wc.hInstance = inst;
         wc.lpszClassName = L"TaskbarStatsSettings";
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         wc.hbrBackground = CreateSolidBrush(RGB(31, 31, 31));
         wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+        if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, (LPCWSTR)IDI_APPLICATION);
         RegisterClassW(&wc);
         reg = true;
     }
-    int w = 960, h = 640;
-    int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
-    int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
+    int w = Wh_GetIntValue(L"setWinW", 960);
+    int h = Wh_GetIntValue(L"setWinH", 640);
+    int x = Wh_GetIntValue(L"setWinX", -32768);
+    int y = Wh_GetIntValue(L"setWinY", -32768);
+    if (w < 720) w = 720;
+    if (h < 480) h = 480;
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    bool off = (x == -32768) || x < vx - 50 || y < vy - 50 || x > vx + vw - 100 || y > vy + vh - 100;
+    if (off) {
+        x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
+        y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
+    }
     g_setWnd = CreateWindowExW(0, L"TaskbarStatsSettings", L"Taskbar Stats Settings",
                                WS_OVERLAPPEDWINDOW, x, y, w, h,
                                nullptr, nullptr, inst, nullptr);
-    ShowWindow(g_setWnd, SW_SHOW);
-    UpdateWindow(g_setWnd);
+    DarkTitleBar(g_setWnd);
+    // Stay hidden until the page is ready, so there is no white flash.
+    HWND wnd = g_setWnd;
+    bool wasMax = Wh_GetIntValue(L"setWinMax", 0) != 0;
 
     std::wstring userData = ExeDir() + L"webview_data";
-    HWND wnd = g_setWnd;
     CreateCoreWebView2EnvironmentWithOptions(
         nullptr, userData.c_str(), nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [wnd](HRESULT, ICoreWebView2Environment* env) -> HRESULT {
-                if (!env || !IsWindow(wnd)) return S_OK;
+            [wnd, wasMax](HRESULT, ICoreWebView2Environment* env) -> HRESULT {
+                if (!IsWindow(wnd)) return S_OK;
+                if (!env) { ShowWindow(wnd, SW_SHOW); return S_OK; }
                 env->CreateCoreWebView2Controller(wnd,
                     Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                        [wnd](HRESULT, ICoreWebView2Controller* ctl) -> HRESULT {
-                            if (!ctl || !IsWindow(wnd)) return S_OK;
+                        [wnd, wasMax](HRESULT, ICoreWebView2Controller* ctl) -> HRESULT {
+                            if (!IsWindow(wnd)) return S_OK;
+                            if (!ctl) { ShowWindow(wnd, SW_SHOW); return S_OK; }
                             g_wvController = ctl;
                             g_wvController->get_CoreWebView2(&g_wv);
+                            ComPtr<ICoreWebView2Controller2> c2;
+                            if (SUCCEEDED(g_wvController.As(&c2)) && c2) {
+                                COREWEBVIEW2_COLOR bg = { 255, 31, 31, 31 };
+                                c2->put_DefaultBackgroundColor(bg);
+                            }
                             RECT r;
                             GetClientRect(wnd, &r);
                             g_wvController->put_Bounds(r);
@@ -191,8 +253,12 @@ static void OpenSettingsWindow(HINSTANCE inst) {
                                     }).Get(), nullptr);
                             g_wv->add_NavigationCompleted(
                                 Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                    [](ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                                    [wnd, wasMax](ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
                                         sender->ExecuteScript(BuildLoadScript().c_str(), nullptr);
+                                        if (IsWindow(wnd) && !IsWindowVisible(wnd)) {
+                                            ShowWindow(wnd, wasMax ? SW_SHOWMAXIMIZED : SW_SHOW);
+                                            SetForegroundWindow(wnd);
+                                        }
                                         return S_OK;
                                     }).Get(), nullptr);
                             g_wv->Navigate((L"file:///" + HtmlPath()).c_str());
