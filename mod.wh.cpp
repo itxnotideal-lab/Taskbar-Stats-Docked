@@ -293,6 +293,59 @@ static void StartEtw() {
     g_etwThread = CreateThread(nullptr, 0, EtwThread, nullptr, 0, nullptr);
 }
 
+static bool g_etwLocal = true;
+static volatile bool g_pipeStop = false;
+static HANDLE g_pipeThread = nullptr;
+static const wchar_t* ETW_PIPE = L"\\\\.\\pipe\\TaskbarStatsDockedEtw";
+
+struct PipeRec { DWORD pid; ULONGLONG up; ULONGLONG down; };
+
+static DWORD WINAPI PipeClientThread(LPVOID) {
+    while (!g_pipeStop) {
+        HANDLE h = CreateFileW(ETW_PIPE, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) { Sleep(1000); continue; }
+        DWORD cnt = 0, got = 0;
+        while (!g_pipeStop && ReadFile(h, &cnt, sizeof(cnt), &got, nullptr) && got == sizeof(cnt)) {
+            if (cnt > 4096) break;
+            std::vector<PipeRec> recs(cnt);
+            DWORD need = cnt * sizeof(PipeRec);
+            if (need && (!ReadFile(h, recs.data(), need, &got, nullptr) || got != need)) break;
+            std::lock_guard<std::mutex> lk(g_etwLock);
+            for (auto& r : recs) { g_etwBytes[r.pid].up += r.up; g_etwBytes[r.pid].down += r.down; }
+        }
+        CloseHandle(h);
+    }
+    return 0;
+}
+
+static void StartEtwPipeClient() {
+    g_pipeStop = false;
+    g_pipeThread = CreateThread(nullptr, 0, PipeClientThread, nullptr, 0, nullptr);
+}
+
+static void RunEtwHelper() {
+    StartEtw();
+    for (;;) {
+        HANDLE p = CreateNamedPipeW(ETW_PIPE, PIPE_ACCESS_OUTBOUND,
+                                    PIPE_TYPE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0, nullptr);
+        if (p == INVALID_HANDLE_VALUE) { Sleep(1000); continue; }
+        if (ConnectNamedPipe(p, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
+            for (;;) {
+                Sleep(1000);
+                std::map<DWORD, ProcBytes> snap;
+                { std::lock_guard<std::mutex> lk(g_etwLock); snap.swap(g_etwBytes); }
+                std::vector<PipeRec> recs;
+                for (auto& kv : snap) recs.push_back({kv.first, kv.second.up, kv.second.down});
+                DWORD cnt = (DWORD)recs.size(), w = 0;
+                if (!WriteFile(p, &cnt, sizeof(cnt), &w, nullptr)) break;
+                if (cnt && !WriteFile(p, recs.data(), cnt * sizeof(PipeRec), &w, nullptr)) break;
+            }
+        }
+        DisconnectNamedPipe(p);
+        CloseHandle(p);
+    }
+}
+
 static bool GetExePath(DWORD pid, WCHAR* out, DWORD n) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return false;
@@ -1233,7 +1286,8 @@ static DWORD WINAPI UiThread(LPVOID) {
     LoadTotals();
     LoadAdapterSel();
 
-    StartEtw();
+    if (g_etwLocal) StartEtw();
+    else StartEtwPipeClient();
     if (PdhOpenQueryW(nullptr, 0, &g_q) == ERROR_SUCCESS) {
         PdhAddEnglishCounterW(g_q, L"\\Processor(_Total)\\% Processor Time",
                               0, &g_cpuCounter);
@@ -1257,6 +1311,13 @@ static DWORD WINAPI UiThread(LPVOID) {
     }
     if (g_bar && IsWindow(g_bar)) DestroyWindow(g_bar);
     g_bar = nullptr;
+    g_pipeStop = true;
+    if (g_pipeThread) {
+        CancelSynchronousIo(g_pipeThread);
+        WaitForSingleObject(g_pipeThread, 1000);
+        CloseHandle(g_pipeThread);
+        g_pipeThread = nullptr;
+    }
     StopEtw();
     if (g_q) PdhCloseQuery(g_q);
     g_q = nullptr;
