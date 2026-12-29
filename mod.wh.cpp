@@ -549,12 +549,13 @@ static void ShowAdapterMenu(HWND hwnd) {
     }
     POINT pt;
     GetCursorPos(&pt);
-    SetForegroundWindow(hwnd);
+    SetForegroundWindow(g_ctl ? g_ctl : hwnd);
     g_menuOpen = true;
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN,
-                             pt.x, pt.y, 0, hwnd, nullptr);
+                             pt.x, pt.y, 0, g_ctl ? g_ctl : hwnd, nullptr);
     g_menuOpen = false;
     DestroyMenu(m);
+    PostMessageW(g_ctl ? g_ctl : hwnd, WM_NULL, 0, 0);
     if (cmd == 1) {
         g_adMode = 0;
     } else if (cmd == 2) {
@@ -867,8 +868,8 @@ static void DockBar() {
         x = edge - w - g.offX;
     }
     int y = (g.h > 0 ? (trayH - h) / 2 : g_tbPadT) + g.offY;
-    SetWindowPos(g_bar, HWND_TOPMOST, tr.left + x, tr.top + y, w, h,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(g_bar, HWND_TOPMOST, tr.left + x, tr.top + y, w, h,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER);
 }
 
 struct MonInfo { RECT full; RECT work; bool primary; };
@@ -1054,8 +1055,15 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_TIMER:
         if (wp == 1) Refresh();
-        if (wp == 2 && g_bar && !g_menuOpen)
-            SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+              if (wp == 2 && g_bar && !g_menuOpen) {
+            HWND tray = FindTray();
+            bool covered = false;
+            for (HWND w = GetWindow(g_bar, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+                if (w == tray) { covered = true; break; }
+            if (covered)
+                SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return 0;
     case WM_DESTROY:
