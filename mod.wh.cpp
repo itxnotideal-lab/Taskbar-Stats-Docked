@@ -2,7 +2,7 @@
 // @id              taskbar-stats-docked
 // @name            Taskbar Stats Docked
 // @description     CPU, memory and network stats docked inside the Windows 11 taskbar, with per app speed limit icon
-// @version         1.2.0
+// @version         1.2.1
 // @author          you
 // @include         windhawk.exe
 // @compilerOptions -lgdi32 -luser32 -liphlpapi -lpdh -ladvapi32 -ltdh -lole32 -lshell32 -lpsapi -lcomctl32
@@ -184,6 +184,7 @@ static MEMORYSTATUSEX g_ms;
 static HWND g_ctl, g_bar, g_tray;
 static HANDLE g_thread, g_ready;
 static volatile bool g_dirty = true;
+static RECT g_barRect = {};
 
 // ---------------- Per app network speed through ETW ----------------
 
@@ -337,7 +338,6 @@ static void UpdatePerApp(double secs) {
     g_topUp = bestUp;
     g_topDown = bestDown;
 }
-
 static int g_adMode = 0;
 static std::wstring g_adNames;
 static bool g_showToday = true, g_showMonth = true;
@@ -570,7 +570,7 @@ static void ShowAdapterMenu(HWND hwnd) {
     g_menuOpen = false;
     DestroyMenu(m);
     PostMessageW(owner, WM_NULL, 0, 0);
-      SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+    SetWindowPos(g_bar, g_floating ? HWND_TOPMOST : FindTray(), 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(g_bar, nullptr, FALSE);
     if (cmd == 1) {
@@ -626,7 +626,6 @@ static void ReadNetwork(double* dIn, double* dOut) {
     }
     free(tab);
 }
-
 static void Sample() {
     ULONGLONG now = GetTickCount64();
     if (g_lastTick && now - g_lastTick < 500) return;
@@ -886,10 +885,9 @@ static void DockBar() {
     if (cur.left != tr.left + x || cur.top != tr.top + y ||
         cur.right - cur.left != w || cur.bottom - cur.top != h ||
         !IsWindowVisible(g_bar))
-        SetWindowPos(g_bar, HWND_TOPMOST, tr.left + x, tr.top + y, w, h,
+        SetWindowPos(g_bar, nullptr, tr.left + x, tr.top + y, w, h,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER);
 }
-
 struct MonInfo { RECT full; RECT work; bool primary; };
 
 static BOOL CALLBACK MonEnum(HMONITOR hm, HDC, LPRECT, LPARAM lp) {
@@ -975,6 +973,7 @@ static void Refresh() {
         if (g_rgnSet) { SetWindowRgn(g_bar, nullptr, TRUE); g_rgnSet = false; }
         DockBar();
     }
+    GetWindowRect(g_bar, &g_barRect);
     InvalidateRect(g_bar, nullptr, FALSE);
 }
 
@@ -1014,6 +1013,15 @@ static void ShowTrackTip(int idx, POINT pt) {
 static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
     if (nCode == HC_ACTION && g_bar) {
         MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
+        if (wp == WM_MOUSEMOVE) {
+            bool inside = PtInRect(&g_barRect, ms->pt) != 0;
+            if (inside || g_wasInside) {
+                g_wasInside = inside;
+                g_mousePt = ms->pt;
+                PostMessageW(g_bar, WM_APP + 2, inside ? 1 : 0, 0);
+            }
+            return CallNextHookEx(nullptr, nCode, wp, lp);
+        }
         if (g_menuOpen && (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)) {
             bool onMenu = false;
             HWND mw = nullptr;
@@ -1026,24 +1034,15 @@ static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
             }
             if (!onMenu && g_ctl) PostMessageW(g_ctl, WM_APP + 3, 0, 0);
         }
-        if (IsWindowVisible(g_bar)) {
-            RECT r;
-            GetWindowRect(g_bar, &r);
-            bool inside = PtInRect(&r, ms->pt) != 0;
-            if (wp == WM_RBUTTONDOWN && inside) {
-                g_swallowRUp = true;
-                return 1;
-            }
-            if (wp == WM_RBUTTONUP && g_swallowRUp) {
-                g_swallowRUp = false;
-                if (inside) PostMessageW(g_bar, WM_APP + 1, 0, 0);
-                return 1;
-            }
-            if (wp == WM_MOUSEMOVE && (inside || g_wasInside)) {
-                g_mousePt = ms->pt;
-                g_wasInside = inside;
-                PostMessageW(g_bar, WM_APP + 2, inside ? 1 : 0, 0);
-            }
+        bool inside = PtInRect(&g_barRect, ms->pt) != 0;
+        if (wp == WM_RBUTTONDOWN && inside) {
+            g_swallowRUp = true;
+            return 1;
+        }
+        if (wp == WM_RBUTTONUP && g_swallowRUp) {
+            g_swallowRUp = false;
+            if (inside) PostMessageW(g_bar, WM_APP + 1, 0, 0);
+            return 1;
         }
     }
     return CallNextHookEx(nullptr, nCode, wp, lp);
@@ -1105,13 +1104,23 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 1) Refresh();
         if (wp == 2 && g_bar && !g_menuOpen) {
             if (!IsWindowVisible(g_bar)) ShowWindow(g_bar, SW_SHOWNOACTIVATE);
-            HWND tray = FindTray();
-            bool covered = false;
-            for (HWND w = GetWindow(g_bar, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
-                if (w == tray) { covered = true; break; }
-            if (covered)
-                SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (g_floating) {
+                HWND tray = FindTray();
+                bool covered = false;
+                for (HWND w = GetWindow(g_bar, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+                    if (w == tray) { covered = true; break; }
+                if (covered)
+                    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            } else {
+                HWND tray = FindTray();
+                bool covered = false;
+                for (HWND w = GetWindow(g_bar, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+                    if (w == tray) { covered = true; break; }
+                if (covered)
+                    SetWindowPos(g_bar, tray, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
         return 0;
     case WM_APP + 3:
@@ -1141,7 +1150,7 @@ static DWORD WINAPI UiThread(LPVOID) {
     g_ctl = CreateWindowExW(0, cc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0,
                             nullptr, nullptr, inst, nullptr);
 
-    g_bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+    g_bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                             bc.lpszClassName, L"", WS_POPUP, 0, 0, 200, 40,
                             nullptr, nullptr, inst, nullptr);
 
@@ -1205,6 +1214,7 @@ static DWORD WINAPI UiThread(LPVOID) {
     UnregisterClassW(cc.lpszClassName, inst);
     return 0;
 }
+
 BOOL Wh_ModInit() {
     LoadSettings();
     g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
