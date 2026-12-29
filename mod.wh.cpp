@@ -351,6 +351,7 @@ static int g_tbPadT = 0, g_tbPadB = 0;
 static bool g_rgnSet = false;
 static HWND g_tip = nullptr;
 static int g_itemKind[6] = {};
+static int g_itemL[6] = {}, g_itemR[6] = {};
 static WCHAR g_tipText[320];
 
 struct Totals { int day; int month; ULONGLONG today; ULONGLONG monthSum; };
@@ -775,18 +776,23 @@ static void PaintBar(HWND hwnd) {
     Item items[6];
     int n = BuildItems(items);
     Layout L = Measure(dc, big, small, items, n);
-        if (g_tip) {
-            for (int i = 0; i < 6; i++) {
-            TOOLINFOW ti = {};
+    if (g_tip) {
+        for (int i = 0; i < 6; i++) {
+                     TOOLINFOW ti = {};
             ti.cbSize = TTTOOLINFOW_V2_SIZE;
             ti.hwnd = hwnd;
             ti.uId = i;
             if (i < n) {
                 g_itemKind[i] = items[i].kind;
+                g_itemL[i] = L.itemX[i];
+                g_itemR[i] = L.itemX[i] + L.itemW[i];
                 ti.rect.left = L.itemX[i];
                 ti.rect.right = L.itemX[i] + L.itemW[i];
                 ti.rect.top = 0;
                 ti.rect.bottom = rc.bottom;
+            } else {
+                g_itemL[i] = 0;
+                g_itemR[i] = 0;
             }
             SendMessageW(g_tip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
         }
@@ -829,24 +835,21 @@ static HWND FindTray() {
     return FindWindowW(L"Shell_TrayWnd", nullptr);
 }
 
-// The bar is a CHILD of the taskbar, so the taskbar can never cover it.
+// The bar is a topmost popup placed over the taskbar, click-through.
 static void DockBar() {
     HWND tray = FindTray();
     if (!tray || !g_bar) return;
-    if (tray != g_tray || GetParent(g_bar) != tray) {
-        g_tray = tray;
+    if (GetParent(g_bar)) {
+        SetParent(g_bar, nullptr);
         LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
-        st &= ~WS_POPUP;
-        st |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
+        st &= ~WS_CHILD;
+        st |= WS_POPUP | WS_VISIBLE;
         SetWindowLongPtrW(g_bar, GWL_STYLE, st);
-        SetParent(g_bar, tray);
-        SetWindowPos(g_bar, HWND_TOP, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
-                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
+    g_tray = tray;
     RECT tr;
-    GetClientRect(tray, &tr);
-    int trayW = tr.right, trayH = tr.bottom;
+    GetWindowRect(tray, &tr);
+    int trayW = tr.right - tr.left, trayH = tr.bottom - tr.top;
     int h = g.h > 0 ? g.h : trayH - g_tbPadT - g_tbPadB;
     if (h < 10) h = 10;
     int w = BarWidth(g_bar);
@@ -859,22 +862,13 @@ static void DockBar() {
         if (notify) {
             RECT nr;
             GetWindowRect(notify, &nr);
-            POINT p = {nr.left, nr.top};
-            ScreenToClient(tray, &p);
-            edge = p.x;
+            edge = nr.left - tr.left;
         }
         x = edge - w - g.offX;
     }
     int y = (g.h > 0 ? (trayH - h) / 2 : g_tbPadT) + g.offY;
-    RECT cur;
-    GetWindowRect(g_bar, &cur);
-    POINT cp = {cur.left, cur.top};
-    ScreenToClient(tray, &cp);
-    if (cp.x != x || cp.y != y || cur.right - cur.left != w ||
-        cur.bottom - cur.top != h) {
-        SetWindowPos(g_bar, HWND_TOP, x, y, w, h,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
+    SetWindowPos(g_bar, HWND_TOPMOST, tr.left + x, tr.top + y, w, h,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
 struct MonInfo { RECT full; RECT work; bool primary; };
@@ -965,15 +959,80 @@ static void Refresh() {
     InvalidateRect(g_bar, nullptr, FALSE);
 }
 
+static HHOOK g_mh = nullptr;
+static bool g_swallowRUp = false;
+static bool g_wasInside = false;
+static POINT g_mousePt = {};
+static int g_tipShownIdx = -1;
+
+static void ShowTrackTip(int idx, POINT pt) {
+    if (!g_tip) return;
+    TOOLINFOW ti = {};
+    ti.cbSize = TTTOOLINFOW_V2_SIZE;
+    ti.hwnd = g_bar;
+    ti.uId = 100;
+    if (idx < 0 || g_itemKind[idx] < 2) {
+        if (g_tipShownIdx != -1) SendMessageW(g_tip, TTM_TRACKACTIVATE, FALSE, (LPARAM)&ti);
+        g_tipShownIdx = -1;
+        return;
+    }
+    if (g_tipShownIdx == idx) return;
+    RECT br;
+    GetWindowRect(g_bar, &br);
+    int y = br.top > 140 ? br.top - 110 : br.bottom + 8;
+    BuildTip(g_itemKind[idx]);
+    ti.lpszText = g_tipText;
+    SendMessageW(g_tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
+    SendMessageW(g_tip, TTM_TRACKPOSITION, 0, MAKELPARAM(pt.x + 12, y));
+    SendMessageW(g_tip, TTM_TRACKACTIVATE, TRUE, (LPARAM)&ti);
+    g_tipShownIdx = idx;
+}
+
+static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
+    if (nCode == HC_ACTION && g_bar && IsWindowVisible(g_bar)) {
+        MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
+        RECT r;
+        GetWindowRect(g_bar, &r);
+        bool inside = PtInRect(&r, ms->pt) != 0;
+        if (wp == WM_RBUTTONDOWN && inside) {
+            g_swallowRUp = true;
+            return 1;
+        }
+        if (wp == WM_RBUTTONUP && g_swallowRUp) {
+            g_swallowRUp = false;
+            if (inside) PostMessageW(g_bar, WM_APP + 1, 0, 0);
+            return 1;
+        }
+        if (wp == WM_MOUSEMOVE && (inside || g_wasInside)) {
+            g_mousePt = ms->pt;
+            g_wasInside = inside;
+            PostMessageW(g_bar, WM_APP + 2, inside ? 1 : 0, 0);
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wp, lp);
+}
+
 static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_PAINT: PaintBar(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
-        case WM_NCHITTEST:
-        if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000)
-            return HTTRANSPARENT;
-        break;
+    case WM_APP + 1:
+        ShowTrackTip(-1, g_mousePt);
+        ShowAdapterMenu(hwnd);
+        return 0;
+    case WM_APP + 2: {
+        POINT p = g_mousePt;
+        ScreenToClient(hwnd, &p);
+        int idx = -1;
+        if (wp) {
+            for (int i = 0; i < 6; i++) {
+                if (g_itemR[i] > g_itemL[i] && p.x >= g_itemL[i] && p.x < g_itemR[i]) { idx = i; break; }
+            }
+        }
+        ShowTrackTip(idx, g_mousePt);
+        return 0;
+    }
     case WM_RBUTTONUP: ShowAdapterMenu(hwnd); return 0;
     case WM_NOTIFY: {
         NMHDR* h = (NMHDR*)lp;
@@ -995,7 +1054,7 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_TIMER:
         if (wp == 1) Refresh();
-        if (wp == 2 && g_floating && g_bar && !g_menuOpen)
+        if (wp == 2 && g_bar && !g_menuOpen)
             SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return 0;
@@ -1043,6 +1102,16 @@ static DWORD WINAPI UiThread(LPVOID) {
         ti.lpszText = LPSTR_TEXTCALLBACKW;
         SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
     }
+    {
+        TOOLINFOW tt = {};
+        tt.cbSize = TTTOOLINFOW_V2_SIZE;
+        tt.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+        tt.hwnd = g_bar;
+        tt.uId = 100;
+        tt.lpszText = g_tipText;
+        SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&tt);
+    }
+    g_mh = SetWindowsHookExW(WH_MOUSE_LL, BarMouseHook, GetModuleHandleW(nullptr), 0);
     LoadTotals();
     LoadAdapterSel();
 
@@ -1063,6 +1132,7 @@ static DWORD WINAPI UiThread(LPVOID) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+    if (g_mh) { UnhookWindowsHookEx(g_mh); g_mh = nullptr; }
     if (g_bar) DestroyWindow(g_bar);
     g_bar = nullptr;
     StopEtw();
@@ -1095,4 +1165,4 @@ void Wh_ModUninit() {
     }
     if (g_ready) CloseHandle(g_ready);
     g_ctl = nullptr;
-}
+}   
