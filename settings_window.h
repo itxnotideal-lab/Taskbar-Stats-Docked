@@ -150,7 +150,7 @@ static void OpenSettingsWindow(HINSTANCE inst) {
         wc.hInstance = inst;
         wc.lpszClassName = L"TaskbarStatsSettings";
         wc.hbrBackground = CreateSolidBrush(RGB(31, 31, 31));
-        wc.hIcon = LoadIconW(nullptr, (LPCWSTR)IDI_APPLICATION);
+        wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
         RegisterClassW(&wc);
         reg = true;
     }
