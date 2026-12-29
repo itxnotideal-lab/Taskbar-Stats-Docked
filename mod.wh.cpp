@@ -534,6 +534,10 @@ static void LoadAdapterSel() {
     g_adNames = buf;
 }
 
+static HWND FindTray() {
+    return FindWindowW(L"Shell_TrayWnd", nullptr);
+}
+
 static void GrabForeground(HWND w) {
     HWND fg = GetForegroundWindow();
     DWORD ft = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
@@ -843,10 +847,6 @@ static int BarWidth(HWND hwnd) {
     DeleteObject(small);
     ReleaseDC(hwnd, dc);
     return L.total < 60 ? 60 : L.total;
-}
-
-static HWND FindTray() {
-    return FindWindowW(L"Shell_TrayWnd", nullptr);
 }
 
 static void DockBar() {
