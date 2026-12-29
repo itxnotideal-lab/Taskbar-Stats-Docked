@@ -29,7 +29,9 @@ static NOTIFYICONDATAW g_nid = {};
 static FILETIME g_lastWrite = {};
 static HINSTANCE g_inst = nullptr;
 
+// Two scheduled tasks: the normal app, and the helper that runs ETW as admin.
 static const wchar_t* TASK_NAME = L"TaskbarStatsDocked";
+static const wchar_t* HELPER_TASK = L"TaskbarStatsDockedHelper";
 
 static void EnsureSettingsFile() {
     std::wstring path = SettingsPath();
@@ -68,25 +70,49 @@ static DWORD RunSchtasks(const std::wstring& args) {
     return code;
 }
 
+static bool IsElevated() {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+    TOKEN_ELEVATION e = {};
+    DWORD n = 0;
+    bool r = GetTokenInformation(tok, TokenElevation, &e, sizeof(e), &n) && e.TokenIsElevated;
+    CloseHandle(tok);
+    return r;
+}
+
 static bool AutostartEnabled() {
     return RunSchtasks(std::wstring(L"/Query /TN ") + TASK_NAME) == 0;
 }
 
+// The normal app task runs with the normal user rights, so the cube keeps working.
+// The helper task runs with the highest rights, only for ETW.
+// Creating the highest-rights task needs admin once. If the app is not elevated,
+// the helper task is simply skipped, and the bar still works without per app speed.
 static void SetAutostart(bool on) {
     if (on) {
         WCHAR p[MAX_PATH];
         GetModuleFileNameW(nullptr, p, MAX_PATH);
-        std::wstring a = std::wstring(L"/Create /F /RL HIGHEST /SC ONLOGON /TN ") +
+        std::wstring a = std::wstring(L"/Create /F /RL LIMITED /SC ONLOGON /TN ") +
                          TASK_NAME + L" /TR \"\\\"" + p + L"\\\"\"";
         RunSchtasks(a);
+        std::wstring h = std::wstring(L"/Create /F /RL HIGHEST /SC ONLOGON /TN ") +
+                         HELPER_TASK + L" /TR \"\\\"" + p + L"\\\" --etw-helper\"";
+        RunSchtasks(h);
     } else {
         RunSchtasks(std::wstring(L"/Delete /F /TN ") + TASK_NAME);
+        RunSchtasks(std::wstring(L"/Delete /F /TN ") + HELPER_TASK);
     }
 }
 
-// If the task exists but points to an old exe location, rewrite it for this location.
+// If the tasks exist but point to an old exe location, rewrite them for this location.
 static void RefreshAutostartPath() {
     if (AutostartEnabled()) SetAutostart(true);
+}
+
+// Asks the helper task to start. This works without admin because the task already exists.
+// The helper has its own mutex, so a second start does nothing.
+static void StartHelperTask() {
+    RunSchtasks(std::wstring(L"/Run /TN ") + HELPER_TASK);
 }
 
 static void AddTrayIcon(HWND hwnd) {
@@ -153,16 +179,36 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// Helper mode: admin process that only collects per app network data and sends it by pipe.
+static int RunHelperMain() {
+    HANDLE mx = CreateMutexW(nullptr, TRUE, L"TaskbarStatsDockedEtwHelper");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    g_etwLocal = true;
+    RunEtwHelper();
+    CloseHandle(mx);
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_inst = inst;
     SetProcessDPIAware();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    // Same exe, started with --etw-helper by the helper task.
+    if (wcsstr(GetCommandLineW(), L"--etw-helper")) return RunHelperMain();
+
     HANDLE mx = CreateMutexW(nullptr, TRUE, L"TaskbarStatsDockedStandalone");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+
+    // The bar itself never needs admin. If someone starts it elevated, it still
+    // works, but then the cube may not get its mouse input, so run it normally.
+    // ETW data comes from the helper by pipe.
+    g_etwLocal = false;
 
     EnsureSettingsFile();
     SettingsChanged();
     RefreshAutostartPath();
+    StartHelperTask();
     if (!Wh_ModInit()) return 1;
 
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
@@ -181,6 +227,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+    g_pipeStop = true;
     Wh_ModUninit();
     CloseHandle(mx);
     return 0;
