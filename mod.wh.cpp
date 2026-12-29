@@ -570,7 +570,7 @@ static void ShowAdapterMenu(HWND hwnd) {
     g_menuOpen = false;
     DestroyMenu(m);
     PostMessageW(owner, WM_NULL, 0, 0);
-    s(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+      SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(g_bar, nullptr, FALSE);
     if (cmd == 1) {
