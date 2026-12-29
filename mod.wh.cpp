@@ -1036,11 +1036,6 @@ static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
                 if (inside) PostMessageW(g_bar, WM_APP + 1, 0, 0);
                 return 1;
             }
-            if (wp == WM_MOUSEMOVE && (inside || g_wasInside)) {
-                g_mousePt = ms->pt;
-                g_wasInside = inside;
-                PostMessageW(g_bar, WM_APP + 2, inside ? 1 : 0, 0);
-            }
         }
     }
     return CallNextHookEx(nullptr, nCode, wp, lp);
