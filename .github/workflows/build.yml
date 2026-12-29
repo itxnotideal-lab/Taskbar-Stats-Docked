@@ -1,0 +1,20 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Make defaults from the mod settings
+        run: python gen_defaults.py mod.wh.cpp defaults.h
+      - name: Compile
+        shell: cmd
+        run: |
+          cl /nologo /O2 /EHsc /std:c++17 /utf-8 /W1 main.cpp /Fe:TaskbarStats.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TaskbarStats
+          path: TaskbarStats.exe
