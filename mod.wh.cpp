@@ -336,6 +336,15 @@ static void UpdatePerApp(double secs) {
     Fill(bestDown);
     g_topUp = bestUp;
     g_topDown = bestDown;
+  {
+    FILE* f = _wfopen(L"C:\\Users\\Public\\tbstats_log.txt", L"a");
+    if (f) {
+        fwprintf(f, L"pids=%d downPid=%lu downBps=%.0f icon=%p exe=%s\n",
+                 (int)snap.size(), bestDown.pid, bestDown.bps,
+                 (void*)bestDown.icon, bestDown.exe);
+        fclose(f);
+    }
+}
 }
 static int g_adMode = 0;
 static std::wstring g_adNames;
