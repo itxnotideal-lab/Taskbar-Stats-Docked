@@ -21,11 +21,13 @@
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 static const UINT WM_TRAY = WM_APP + 1;
 static UINT g_taskbarCreated = 0;
 static NOTIFYICONDATAW g_nid = {};
 static FILETIME g_lastWrite = {};
+static HINSTANCE g_inst = nullptr;
 
 static const wchar_t* TASK_NAME = L"TaskbarStatsDocked";
 
@@ -82,6 +84,11 @@ static void SetAutostart(bool on) {
     }
 }
 
+// If the task exists but points to an old exe location, rewrite it for this location.
+static void RefreshAutostartPath() {
+    if (AutostartEnabled()) SetAutostart(true);
+}
+
 static void AddTrayIcon(HWND hwnd) {
     g_nid = {};
     g_nid.cbSize = sizeof(g_nid);
@@ -97,19 +104,29 @@ static void AddTrayIcon(HWND hwnd) {
 
 static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_taskbarCreated) {
+        // Explorer restarted: put the tray icon back and make the bar reconnect.
         AddTrayIcon(hwnd);
+        SetTimer(hwnd, 2, 1500, nullptr);
         return 0;
     }
     switch (msg) {
     case WM_TIMER:
+        if (wp == 2) {
+            // One shot, 1.5 s after Explorer came back: restart the bar cleanly.
+            KillTimer(hwnd, 2);
+            Wh_ModUninit();
+            Wh_ModInit();
+            return 0;
+        }
         if (SettingsChanged()) Wh_ModSettingsChanged();
         return 0;
     case WM_TRAY:
         if (lp == WM_RBUTTONUP) {
             HMENU m = CreatePopupMenu();
-            AppendMenuW(m, MF_STRING, 1, L"Open settings file");
-            AppendMenuW(m, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0),
-                        3, L"Start with Windows");
+            AppendMenuW(m, MF_STRING, 1, L"Open settings");
+            bool wasOn = AutostartEnabled();
+            AppendMenuW(m, MF_STRING | (wasOn ? MF_CHECKED : 0), 3, L"Start with Windows");
+            AppendMenuW(m, MF_STRING, 4, L"Open settings file");
             AppendMenuW(m, MF_STRING, 2, L"Exit");
             POINT pt;
             GetCursorPos(&pt);
@@ -117,11 +134,15 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_BOTTOMALIGN,
                                      pt.x, pt.y, 0, hwnd, nullptr);
             PostMessageW(hwnd, WM_NULL, 0, 0);
-            bool wasOn = (GetMenuState(m, 3, MF_BYCOMMAND) & MF_CHECKED) != 0;
             DestroyMenu(m);
-                    if (cmd == 1) OpenSettingsWindow((HINSTANCE)GetWindowLongPtrW(hwnd, GWLP_HINSTANCE));
+            if (cmd == 1) OpenSettingsWindow(g_inst);
             if (cmd == 3) SetAutostart(!wasOn);
+            if (cmd == 4)
+                ShellExecuteW(nullptr, L"open", SettingsPath().c_str(),
+                              nullptr, nullptr, SW_SHOWNORMAL);
             if (cmd == 2) DestroyWindow(hwnd);
+        } else if (lp == WM_LBUTTONDBLCLK) {
+            OpenSettingsWindow(g_inst);
         }
         return 0;
     case WM_DESTROY:
@@ -133,6 +154,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    g_inst = inst;
     SetProcessDPIAware();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HANDLE mx = CreateMutexW(nullptr, TRUE, L"TaskbarStatsDockedStandalone");
@@ -140,6 +162,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     EnsureSettingsFile();
     SettingsChanged();
+    RefreshAutostartPath();
     if (!Wh_ModInit()) return 1;
 
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
