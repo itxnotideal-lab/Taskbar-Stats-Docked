@@ -33,8 +33,69 @@ static void SaveSettingRaw(const std::wstring& key, const std::wstring& val) {
     WritePrivateProfileStringW(L"settings", key.c_str(), val.c_str(), SettingsPath().c_str());
 }
 
-// Very small reader for the flat JSON the page sends: {"cmd":"apply","values":{"k":v,...}}
+// Reads a string field like "names":"a;b" from the flat JSON, with simple escapes.
+static std::wstring JsonString(const std::wstring& js, const wchar_t* key) {
+    std::wstring pat = std::wstring(L"\"") + key + L"\"";
+    size_t p = js.find(pat);
+    if (p == std::wstring::npos) return L"";
+    p = js.find(L':', p);
+    if (p == std::wstring::npos) return L"";
+    p++;
+    while (p < js.size() && js[p] == L' ') p++;
+    std::wstring out;
+    if (p < js.size() && js[p] == L'"') {
+        size_t e = p + 1;
+        while (e < js.size() && js[e] != L'"') {
+            if (js[e] == L'\\' && e + 1 < js.size()) e++;
+            out += js[e];
+            e++;
+        }
+    } else {
+        size_t e = p;
+        while (e < js.size() && js[e] != L',' && js[e] != L'}') out += js[e++];
+    }
+    return out;
+}
+
+// Sends the adapter names to the page as a JavaScript array.
+static void SendAdapterList() {
+    if (!g_wv) return;
+    std::wstring s = L"window.loadAdapters([";
+    bool first = true;
+    for (auto& kv : GetRealAdapters()) {
+        if (!first) s += L",";
+        first = false;
+        std::wstring e;
+        for (wchar_t ch : kv.second) { if (ch == L'"' || ch == L'\\') e += L'\\'; e += ch; }
+        s += L"\"" + e + L"\"";
+    }
+    s += L"]);";
+    g_wv->ExecuteScript(s.c_str(), nullptr);
+}
+
+// Very small reader for the flat JSON the page sends.
+//   {"cmd":"apply","values":{"k":v,...}}
+//   {"cmd":"scan"}
+//   {"cmd":"adapter","mode":2,"names":"ethernet;wi-fi 2"}
 static void ApplyFromJson(const std::wstring& js) {
+    std::wstring cmd = JsonString(js, L"cmd");
+    if (cmd == L"scan") {
+        SendAdapterList();
+        return;
+    }
+    if (cmd == L"adapter") {
+        int mode = _wtoi(JsonString(js, L"mode").c_str());
+        std::wstring names = JsonString(js, L"names");
+        if (mode < 0 || mode > 2) mode = 0;
+        if (mode != 2) names.clear();
+        // The bar reads these two lines of state.ini. Lower case, as it expects.
+        g_adNames.clear();
+        for (auto ch : names) g_adNames += (WCHAR)towlower(ch);
+        g_adMode = mode;
+        Wh_SetIntValue(L"adMode", g_adMode);
+        Wh_SetStringValue(L"adNames", g_adNames.c_str());
+        return;
+    }
     size_t p = js.find(L"\"values\"");
     if (p == std::wstring::npos) return;
     p = js.find(L'{', p);
@@ -108,6 +169,16 @@ static std::wstring BuildLoadScript() {
         } else {
             s += std::to_wstring(_wtoi(v.c_str()));
         }
+    }
+    // The adapter choice lives in state.ini, not settings.ini.
+    {
+        s += L",\"adMode\":" + std::to_wstring(Wh_GetIntValue(L"adMode", 0));
+        WCHAR nb[1024];
+        nb[0] = 0;
+        Wh_GetStringValue(L"adNames", nb, 1024);
+        std::wstring e;
+        for (WCHAR* q = nb; *q; q++) { if (*q == L'"' || *q == L'\\') e += L'\\'; e += *q; }
+        s += L",\"adNames\":\"" + e + L"\"";
     }
     s += L"});";
     return s;
