@@ -162,6 +162,7 @@
 #include <algorithm>
 #include <string>
 #include <mutex>
+#include <stdarg.h>
 
 static struct {
     int side, offX, offY, h;
@@ -208,8 +209,24 @@ struct TopApp {
 };
 static TopApp g_topUp, g_topDown;
 static std::map<std::wstring, HICON> g_iconCache;
+static void DiagLog(const WCHAR* fmt, ...) {
+    FILE* f = _wfopen(L"C:\\Users\\Public\\tbstats_etw.txt", L"a");
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfwprintf(f, fmt, ap);
+    va_end(ap);
+    fwprintf(f, L"\n");
+    fclose(f);
+}
 
 static void WINAPI EtwCallback(PEVENT_RECORD ev) {
+    static volatile LONG n = 0;
+    if (InterlockedIncrement(&n) <= 20)
+        DiagLog(L"event provider=%08lx id=%u pid=%lu len=%u",
+                ev->EventHeader.ProviderId.Data1,
+                (unsigned)ev->EventHeader.EventDescriptor.Id,
+                ev->EventHeader.ProcessId, (unsigned)ev->UserDataLength);
     if (!IsEqualGUID(ev->EventHeader.ProviderId, KernelNetworkGuid)) return;
     USHORT id = ev->EventHeader.EventDescriptor.Id;
     bool send = (id == 10 || id == 26 || id == 42 || id == 58);
@@ -231,10 +248,12 @@ static DWORD WINAPI EtwThread(LPVOID) {
     lf.EventRecordCallback = EtwCallback;
     g_etwTrace = OpenTraceW(&lf);
     if (g_etwTrace == INVALID_PROCESSTRACE_HANDLE) {
-        Wh_Log(L"OpenTrace failed: %lu", GetLastError());
+        DiagLog(L"OpenTrace failed: %lu", GetLastError());
         return 1;
     }
-    ProcessTrace(&g_etwTrace, 1, nullptr, nullptr);
+    DiagLog(L"OpenTrace ok");
+    ULONG pr = ProcessTrace(&g_etwTrace, 1, nullptr, nullptr);
+    DiagLog(L"ProcessTrace returned: %lu", pr);
     return 0;
 }
 
@@ -277,8 +296,8 @@ static void StartEtw() {
     g_etwProps->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
 
     ULONG rc = StartTraceW(&g_etwSession, g_sessionName, g_etwProps);
+    DiagLog(L"StartTrace rc=%lu", rc);
     if (rc != ERROR_SUCCESS) {
-        Wh_Log(L"ETW StartTrace failed: %lu, pid %lu", rc, GetCurrentProcessId());
         free(g_etwProps);
         g_etwProps = nullptr;
         g_etwSession = 0;
@@ -287,11 +306,9 @@ static void StartEtw() {
     ULONG rc2 = EnableTraceEx2(g_etwSession, &KernelNetworkGuid,
                    EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                    TRACE_LEVEL_INFORMATION, 0, 0, 0, nullptr);
-    if (rc2 != ERROR_SUCCESS) Wh_Log(L"ETW EnableTraceEx2 failed: %lu", rc2);
+    DiagLog(L"EnableTraceEx2 rc=%lu", rc2);
     g_etwThread = CreateThread(nullptr, 0, EtwThread, nullptr, 0, nullptr);
-    Wh_Log(L"ETW started, session %s", g_sessionName);
 }
-
 static bool GetExePath(DWORD pid, WCHAR* out, DWORD n) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return false;
