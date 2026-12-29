@@ -26,6 +26,8 @@ static UINT g_taskbarCreated = 0;
 static NOTIFYICONDATAW g_nid = {};
 static FILETIME g_lastWrite = {};
 
+static const wchar_t* TASK_NAME = L"TaskbarStatsDocked";
+
 static void EnsureSettingsFile() {
     std::wstring path = SettingsPath();
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return;
@@ -42,6 +44,43 @@ static bool SettingsChanged() {
     return true;
 }
 
+// Runs schtasks.exe hidden and returns its exit code.
+static DWORD RunSchtasks(const std::wstring& args) {
+    std::wstring cmd = L"schtasks.exe " + args;
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(0);
+    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return 9999;
+    WaitForSingleObject(pi.hProcess, 15000);
+    DWORD code = 9999;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return code;
+}
+
+static bool AutostartEnabled() {
+    return RunSchtasks(std::wstring(L"/Query /TN ") + TASK_NAME) == 0;
+}
+
+static void SetAutostart(bool on) {
+    if (on) {
+        WCHAR p[MAX_PATH];
+        GetModuleFileNameW(nullptr, p, MAX_PATH);
+        std::wstring a = std::wstring(L"/Create /F /RL HIGHEST /SC ONLOGON /TN ") +
+                         TASK_NAME + L" /TR \"\\\"" + p + L"\\\"\"";
+        RunSchtasks(a);
+    } else {
+        RunSchtasks(std::wstring(L"/Delete /F /TN ") + TASK_NAME);
+    }
+}
+
 static void AddTrayIcon(HWND hwnd) {
     g_nid = {};
     g_nid.cbSize = sizeof(g_nid);
@@ -49,7 +88,7 @@ static void AddTrayIcon(HWND hwnd) {
     g_nid.uID = 1;
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
-    g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    g_nid.hIcon = LoadIconW(nullptr, (LPCWSTR)IDI_APPLICATION);
     wcscpy(g_nid.szTip, L"Taskbar Stats");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 }
@@ -67,6 +106,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (lp == WM_RBUTTONUP) {
             HMENU m = CreatePopupMenu();
             AppendMenuW(m, MF_STRING, 1, L"Open settings file");
+            AppendMenuW(m, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0),
+                        3, L"Start with Windows");
             AppendMenuW(m, MF_STRING, 2, L"Exit");
             POINT pt;
             GetCursorPos(&pt);
@@ -74,10 +115,12 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_BOTTOMALIGN,
                                      pt.x, pt.y, 0, hwnd, nullptr);
             PostMessageW(hwnd, WM_NULL, 0, 0);
+            bool wasOn = (GetMenuState(m, 3, MF_BYCOMMAND) & MF_CHECKED) != 0;
             DestroyMenu(m);
             if (cmd == 1)
                 ShellExecuteW(nullptr, L"open", SettingsPath().c_str(),
                               nullptr, nullptr, SW_SHOWNORMAL);
+            if (cmd == 3) SetAutostart(!wasOn);
             if (cmd == 2) DestroyWindow(hwnd);
         }
         return 0;
