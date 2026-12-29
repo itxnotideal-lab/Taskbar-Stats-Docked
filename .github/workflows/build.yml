@@ -19,6 +19,34 @@ jobs:
               f.write(','.join(str(b) for b in data))
               f.write('};\n')
               f.write('extern const unsigned int g_settingsHtmlLen = %d;\n' % len(data))
+      - name: Draw the app icon
+        shell: python
+        run: |
+          import subprocess, sys
+          subprocess.check_call([sys.executable, '-m', 'pip', 'install', 'pillow'])
+          from PIL import Image, ImageDraw
+          S = 1024
+          k = S / 64.0
+          img = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+          d = ImageDraw.Draw(img)
+          d.rounded_rectangle([0, 0, S - 1, S - 1], radius=int(14 * k), fill=(17, 24, 39, 255))
+          green = (52, 211, 153, 255)
+          blue = (96, 165, 250, 255)
+          w = int(6 * k)
+          def line(p1, p2, col):
+              d.line([(p1[0]*k, p1[1]*k), (p2[0]*k, p2[1]*k)], fill=col, width=w)
+              r = w / 2
+              for p in (p1, p2):
+                  d.ellipse([p[0]*k-r, p[1]*k-r, p[0]*k+r, p[1]*k+r], fill=col)
+          line((20, 14), (20, 44), green)
+          line((10, 24), (20, 14), green)
+          line((20, 14), (30, 24), green)
+          line((44, 50), (44, 20), blue)
+          line((34, 40), (44, 50), blue)
+          line((44, 50), (54, 40), blue)
+          big = img.resize((256, 256), Image.LANCZOS)
+          big.save('app.ico', format='ICO', sizes=[(s, s) for s in [16, 24, 32, 48, 64, 128, 256]])
+          open('app.rc', 'w').write('1 ICON "app.ico"\n')
       - name: Get WebView2 SDK
         shell: pwsh
         run: |
@@ -27,13 +55,11 @@ jobs:
       - name: Compile resources
         shell: cmd
         run: |
-          if exist app.rc rc /nologo app.rc
+          rc /nologo app.rc
       - name: Compile
         shell: cmd
         run: |
-          set RES=
-          if exist app.res set RES=app.res
-          cl /nologo /O2 /EHsc /std:c++17 /utf-8 /W1 /Iwv2\build\native\include main.cpp html_data.cpp %RES% /Fe:TaskbarStats.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'" wv2\build\native\x64\WebView2LoaderStatic.lib
+          cl /nologo /O2 /EHsc /std:c++17 /utf-8 /W1 /Iwv2\build\native\include main.cpp html_data.cpp app.res /Fe:TaskbarStats.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'" wv2\build\native\x64\WebView2LoaderStatic.lib
       - uses: actions/upload-artifact@v4
         with:
           name: TaskbarStats
