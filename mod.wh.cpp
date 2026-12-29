@@ -171,7 +171,7 @@ static struct {
     int flyW, graphH;
     bool showCpu, showMem, showSend, showRecv, flyout, bytesUnit;
     bool limSendOn, limRecvOn;
-    double limSendBps, limRecvBps;   // bytes per second
+    double limSendBps, limRecvBps;
     WCHAR font[64];
 } g;
 
@@ -235,7 +235,7 @@ static DWORD WINAPI EtwThread(LPVOID) {
         return 1;
     }
     ProcessTrace(&g_etwTrace, 1, nullptr, nullptr);
-    
+    return 0;
 }
 
 static void StopEtwByName(const WCHAR* name) {
@@ -264,7 +264,6 @@ static void StopEtw() {
 }
 
 static void StartEtw() {
-    // Each process gets its own session name, so two instances never clash.
     swprintf(g_sessionName, 64, L"TaskbarStatsDockedNet_%lu", GetCurrentProcessId());
     StopEtwByName(g_sessionName);
 
@@ -381,7 +380,7 @@ static void FormatBytes(ULONGLONG b, WCHAR* out, size_t n) {
     if (d >= 1e12) swprintf(out, n, L"%.2f TB", d / 1e12);
     else if (d >= 1e9) swprintf(out, n, L"%.2f GB", d / 1e9);
     else if (d >= 1e6) swprintf(out, n, L"%.1f MB", d / 1e6);
-    else swprintf(out, n, L"%.1f KB", d / 1e3);
+        else swprintf(out, n, L"%.1f KB", d / 1e3);
 }
 
 static void BuildTip(int kind) {
@@ -535,6 +534,15 @@ static void LoadAdapterSel() {
     g_adNames = buf;
 }
 
+static void GrabForeground(HWND w) {
+    HWND fg = GetForegroundWindow();
+    DWORD ft = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    DWORD me = GetCurrentThreadId();
+    bool att = ft && ft != me && AttachThreadInput(me, ft, TRUE);
+    SetForegroundWindow(w);
+    if (att) AttachThreadInput(me, ft, FALSE);
+}
+
 static void ShowAdapterMenu(HWND hwnd) {
     std::vector<std::wstring> names;
     for (auto& kv : GetRealAdapters()) names.push_back(kv.second);
@@ -547,15 +555,24 @@ static void ShowAdapterMenu(HWND hwnd) {
         bool on = g_adMode == 2 && IsSelected(names[i]);
         AppendMenuW(m, MF_STRING | (on ? MF_CHECKED : 0), 100 + i, names[i].c_str());
     }
-    POINT pt;
-    GetCursorPos(&pt);
-    SetForegroundWindow(g_ctl ? g_ctl : hwnd);
+    POINT cp;
+    GetCursorPos(&cp);
+    RECT br = {};
+    GetWindowRect(g_bar, &br);
+    bool atBottom = br.top > GetSystemMetrics(SM_CYSCREEN) / 2;
+    int my = atBottom ? br.top - 2 : br.bottom + 2;
+    HWND owner = g_ctl ? g_ctl : hwnd;
+    GrabForeground(owner);
     g_menuOpen = true;
-    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN,
-                             pt.x, pt.y, 0, g_ctl ? g_ctl : hwnd, nullptr);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_NOANIMATION |
+                             (atBottom ? TPM_BOTTOMALIGN : TPM_TOPALIGN),
+                             cp.x, my, 0, owner, nullptr);
     g_menuOpen = false;
     DestroyMenu(m);
-    PostMessageW(g_ctl ? g_ctl : hwnd, WM_NULL, 0, 0);
+    PostMessageW(owner, WM_NULL, 0, 0);
+    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_bar, nullptr, FALSE);
     if (cmd == 1) {
         g_adMode = 0;
     } else if (cmd == 2) {
@@ -609,567 +626,3 @@ static void ReadNetwork(double* dIn, double* dOut) {
     }
     free(tab);
 }
-
-static void Sample() {
-    ULONGLONG now = GetTickCount64();
-    if (g_lastTick && now - g_lastTick < 500) return;
-    if (g_q) {
-        PdhCollectQueryData(g_q);
-        PDH_FMT_COUNTERVALUE v;
-        if (PdhGetFormattedCounterValue(g_cpuCounter, PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS)
-            g_cpu = v.doubleValue;
-    }
-    g_ms.dwLength = sizeof(g_ms);
-    if (GlobalMemoryStatusEx(&g_ms)) g_mem = (double)g_ms.dwMemoryLoad;
-    double din = 0, dout = 0;
-    ReadNetwork(&din, &dout);
-    if (g_lastTick) {
-        double secs = (now - g_lastTick) / 1000.0;
-        g_down = din * 8.0 / secs;
-        g_up = dout * 8.0 / secs;
-        AddTraffic(din, dout);
-    }
-    g_lastTick = now;
-
-    // Per app speeds: this was never called before, so no icon ever showed.
-    if (g_lastPerApp) UpdatePerApp((now - g_lastPerApp) / 1000.0);
-    g_lastPerApp = now;
-}
-
-static void FormatSpeed(double bps, WCHAR* out, size_t n) {
-    if (g.bytesUnit) {
-        double b = bps / 8.0;
-        if (b >= 1e9) swprintf(out, n, L"%.1f GB/s", b / 1e9);
-        else if (b >= 1e6) swprintf(out, n, L"%.1f MB/s", b / 1e6);
-        else swprintf(out, n, L"%.1f KB/s", b / 1e3);
-    } else {
-        if (bps >= 1e9) swprintf(out, n, L"%.1f Gbps", bps / 1e9);
-        else if (bps >= 1e6) swprintf(out, n, L"%.1f Mbps", bps / 1e6);
-        else swprintf(out, n, L"%.1f Kbps", bps / 1e3);
-    }
-}
-
-static HFONT MakeFont(int px, int weight) {
-    return CreateFontW(-px, 0, 0, 0, weight == FW_SEMIBOLD ? g.fontWeight : weight,
-        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-        CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH, g.font);
-}
-
-static int TextWidth(HDC dc, HFONT f, PCWSTR s) {
-    HGDIOBJ old = SelectObject(dc, f);
-    SIZE sz;
-    GetTextExtentPoint32W(dc, s, lstrlenW(s), &sz);
-    SelectObject(dc, old);
-    return sz.cx;
-}
-
-static void DrawStr(HDC dc, HFONT f, COLORREF c, int x, int y, PCWSTR s) {
-    SelectObject(dc, f);
-    SetTextColor(dc, c);
-    TextOutW(dc, x, y, s, lstrlenW(s));
-}
-
-static void DrawIcon(HDC dc, int cx, int cy, int kind) {
-    HICON appIcon = nullptr;
-    if (kind == 2) appIcon = g_topUp.icon;
-    if (kind == 3) appIcon = g_topDown.icon;
-    if (appIcon) {
-        int sz = 16 * g.iconScale / 100 + 2;
-        DrawIconEx(dc, cx - sz / 2, cy - sz / 2, appIcon, sz, sz, 0, nullptr, DI_NORMAL);
-        return;
-    }
-    static const WCHAR glyph[5][2] = {{0xE950, 0}, {0xEEA0, 0}, {0xE898, 0}, {0xE896, 0}, {0xE8AB, 0}};
-    int px = 18 * g.iconScale / 100 + 2;
-    HFONT f = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_NATURAL_QUALITY, DEFAULT_PITCH, L"Segoe Fluent Icons");
-    HGDIOBJ old = SelectObject(dc, f);
-    SIZE sz;
-    GetTextExtentPoint32W(dc, glyph[kind], 1, &sz);
-    SetTextColor(dc, RGB(g.txtR ? g.txtR : 1, g.txtG, g.txtB));
-    TextOutW(dc, cx - sz.cx / 2, cy - sz.cy / 2, glyph[kind], 1);
-    SelectObject(dc, old);
-    DeleteObject(f);
-}
-
-struct Item { int kind; WCHAR value[40]; PCWSTR label; };
-
-static int BuildItems(Item* items) {
-    int n = 0;
-    if (g.showCpu) {
-        items[n].kind = 0;
-        swprintf(items[n].value, 40, L"%d%%", (int)(g_cpu + 0.5));
-        items[n++].label = L"CPU";
-    }
-    if (g.showMem) {
-        items[n].kind = 1;
-        swprintf(items[n].value, 40, L"%d%%", (int)(g_mem + 0.5));
-        items[n++].label = L"Memory";
-    }
-    if (g.showSend) {
-        items[n].kind = 2;
-        FormatSpeed(g_up, items[n].value, 40);
-        items[n++].label = L"Send";
-    }
-    if (g.showRecv) {
-        items[n].kind = 3;
-        FormatSpeed(g_down, items[n].value, 40);
-        items[n++].label = L"Receive";
-    }
-    if (g_showToday) {
-        items[n].kind = 4;
-        FormatBytes(g_tot.today, items[n].value, 40);
-        items[n++].label = L"Today";
-    }
-    if (g_showMonth) {
-        items[n].kind = 5;
-        FormatBytes(g_tot.monthSum, items[n].value, 40);
-        items[n++].label = L"Month";
-    }
-    return n;
-}
-
-struct Layout { int n; int itemX[6], itemW[6]; int total; };
-
-static Layout Measure(HDC dc, HFONT big, HFONT small, Item* items, int n) {
-    Layout L = {};
-    L.n = n;
-    int iconW = 18 * g.iconScale / 100;
-    int x = g_floating ? g_floatPadL : g.padL;
-    for (int i = 0; i < n; i++) {
-        PCWSTR v = items[i].kind < 2 ? L"100%" : items[i].value;
-        int a = TextWidth(dc, big, v);
-        int b = TextWidth(dc, small, items[i].label);
-        L.itemX[i] = x;
-        L.itemW[i] = iconW + g.iconGap + (a > b ? a : b);
-        x += L.itemW[i] + g.itemGap;
-    }
-    if (n > 0) x -= g.itemGap;
-    L.total = x + (g_floating ? g_floatPadR : g.padR);
-    return L;
-}
-
-static void PaintBar(HWND hwnd) {
-    PAINTSTRUCT ps;
-    HDC wdc = BeginPaint(hwnd, &ps);
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    HDC dc = CreateCompatibleDC(wdc);
-    HBITMAP bmp = CreateCompatibleBitmap(wdc, rc.right, rc.bottom);
-    HGDIOBJ obmp = SelectObject(dc, bmp);
-
-    // Black is the see-through colour: the taskbar shows behind the text.
-    HBRUSH bg = CreateSolidBrush(g_floating
-        ? RGB(g_floatR, g_floatG, (g_floatR || g_floatG || g_floatB) ? g_floatB : 1)
-        : RGB(0, 0, 0));
-    FillRect(dc, &rc, bg);
-    DeleteObject(bg);
-    SetBkMode(dc, TRANSPARENT);
-
-    HFONT big = MakeFont(g.valueSize, FW_SEMIBOLD);
-    HFONT small = MakeFont(g.labelSize, FW_NORMAL);
-    auto Txt = [](int r, int gr, int b) {
-        if (r == 0 && gr == 0 && b == 0) b = 1;
-        return RGB(r, gr, b);
-    };
-    COLORREF white = Txt(g.txtR, g.txtG, g.txtB), grey = Txt(g.lblR, g.lblG, g.lblB);
-
-    Item items[6];
-    int n = BuildItems(items);
-    Layout L = Measure(dc, big, small, items, n);
-    if (g_tip) {
-        for (int i = 0; i < 6; i++) {
-                     TOOLINFOW ti = {};
-            ti.cbSize = TTTOOLINFOW_V2_SIZE;
-            ti.hwnd = hwnd;
-            ti.uId = i;
-            if (i < n) {
-                g_itemKind[i] = items[i].kind;
-                g_itemL[i] = L.itemX[i];
-                g_itemR[i] = L.itemX[i] + L.itemW[i];
-                ti.rect.left = L.itemX[i];
-                ti.rect.right = L.itemX[i] + L.itemW[i];
-                ti.rect.top = 0;
-                ti.rect.bottom = rc.bottom;
-            } else {
-                g_itemL[i] = 0;
-                g_itemR[i] = 0;
-            }
-            SendMessageW(g_tip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
-        }
-    }
-    int blockH = g.valueSize + g.labelSize;
-    int top = (rc.bottom - blockH) / 2;
-    if (g_floating) top = g_floatPadT + (rc.bottom - g_floatPadT - g_floatPadB - blockH) / 2;
-    int midY = g_floating ? top + blockH / 2 : rc.bottom / 2;
-    int iconW = 18 * g.iconScale / 100;
-    for (int i = 0; i < n; i++) {
-        DrawIcon(dc, L.itemX[i] + iconW / 2, midY, items[i].kind);
-        int tx = L.itemX[i] + iconW + g.iconGap;
-        DrawStr(dc, big, white, tx, top + g.valueDy, items[i].value);
-        DrawStr(dc, small, grey, tx, top + g.valueSize + g.labelDy, items[i].label);
-    }
-    SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-    DeleteObject(big);
-    DeleteObject(small);
-    BitBlt(wdc, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, obmp);
-    DeleteObject(bmp);
-    DeleteDC(dc);
-    EndPaint(hwnd, &ps);
-}
-
-static int BarWidth(HWND hwnd) {
-    HDC dc = GetDC(hwnd);
-    HFONT big = MakeFont(g.valueSize, FW_SEMIBOLD);
-    HFONT small = MakeFont(g.labelSize, FW_NORMAL);
-    Item items[6];
-    int n = BuildItems(items);
-    Layout L = Measure(dc, big, small, items, n);
-    DeleteObject(big);
-    DeleteObject(small);
-    ReleaseDC(hwnd, dc);
-    return L.total < 60 ? 60 : L.total;
-}
-
-static HWND FindTray() {
-    return FindWindowW(L"Shell_TrayWnd", nullptr);
-}
-
-// The bar is a topmost popup placed over the taskbar, click-through.
-static void DockBar() {
-    HWND tray = FindTray();
-    if (!tray || !g_bar) return;
-    if (GetParent(g_bar)) {
-        SetParent(g_bar, nullptr);
-        LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
-        st &= ~WS_CHILD;
-        st |= WS_POPUP | WS_VISIBLE;
-        SetWindowLongPtrW(g_bar, GWL_STYLE, st);
-    }
-    g_tray = tray;
-    RECT tr;
-    GetWindowRect(tray, &tr);
-    int trayW = tr.right - tr.left, trayH = tr.bottom - tr.top;
-    int h = g.h > 0 ? g.h : trayH - g_tbPadT - g_tbPadB;
-    if (h < 10) h = 10;
-    int w = BarWidth(g_bar);
-    int x;
-    if (g.side == 0) {
-        x = g.offX;
-    } else {
-        HWND notify = FindWindowExW(tray, nullptr, L"TrayNotifyWnd", nullptr);
-        int edge = trayW;
-        if (notify) {
-            RECT nr;
-            GetWindowRect(notify, &nr);
-            edge = nr.left - tr.left;
-        }
-        x = edge - w - g.offX;
-    }
-    int y = (g.h > 0 ? (trayH - h) / 2 : g_tbPadT) + g.offY;
-        SetWindowPos(g_bar, HWND_TOPMOST, tr.left + x, tr.top + y, w, h,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER);
-}
-
-struct MonInfo { RECT full; RECT work; bool primary; };
-
-static BOOL CALLBACK MonEnum(HMONITOR hm, HDC, LPRECT, LPARAM lp) {
-    MONITORINFO mi = {};
-    mi.cbSize = sizeof(mi);
-    if (GetMonitorInfoW(hm, &mi)) {
-        MonInfo m;
-        m.full = mi.rcMonitor;
-        m.work = mi.rcWork;
-        m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
-        ((std::vector<MonInfo>*)lp)->push_back(m);
-    }
-    return TRUE;
-}
-
-static bool PickMonitor(RECT* work) {
-    std::vector<MonInfo> v;
-    EnumDisplayMonitors(nullptr, nullptr, MonEnum, (LPARAM)&v);
-    if (v.empty()) return false;
-    if (g_floatMon == 0) {
-        for (auto& m : v) if (m.primary) { *work = m.work; return true; }
-        *work = v[0].work;
-        return true;
-    }
-    std::sort(v.begin(), v.end(), [](const MonInfo& a, const MonInfo& b) {
-        return a.full.left != b.full.left ? a.full.left < b.full.left : a.full.top < b.full.top;
-    });
-    size_t idx = (size_t)(g_floatMon - 1);
-    if (idx >= v.size()) idx = v.size() - 1;
-    *work = v[idx].work;
-    return true;
-}
-
-static void FloatBar() {
-    if (!g_bar || g_menuOpen) return;
-    if (GetParent(g_bar)) {
-        g_tray = nullptr;
-        SetParent(g_bar, nullptr);
-        LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
-        st &= ~WS_CHILD;
-        st |= WS_POPUP | WS_VISIBLE;
-        SetWindowLongPtrW(g_bar, GWL_STYLE, st);
-    }
-    RECT wa;
-    if (!PickMonitor(&wa)) return;
-    int w = BarWidth(g_bar);
-    int h = g.h > 0 ? g.h : (g.valueSize + g.labelSize + g_floatPadT + g_floatPadB);
-    int m = g_floatMargin;
-    int x = (g_floatCorner & 1) ? wa.right - w - m : wa.left + m;
-    int y = (g_floatCorner & 2) ? wa.bottom - h - m : wa.top + m;
-    SetWindowPos(g_bar, HWND_TOPMOST, x, y, w, h,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-    static int lw = 0, lh = 0, lr = -1;
-    if (!g_rgnSet || w != lw || h != lh || g_floatRadius != lr) {
-        lw = w; lh = h; lr = g_floatRadius;
-        HRGN rg = g_floatRadius > 0
-            ? CreateRoundRectRgn(0, 0, w + 1, h + 1, g_floatRadius * 2, g_floatRadius * 2)
-            : nullptr;
-        SetWindowRgn(g_bar, rg, TRUE);
-        g_rgnSet = true;
-    }
-}
-
-static void ApplyLook() {
-    if (g_floating)
-        SetLayeredWindowAttributes(g_bar, RGB(0, 0, 0), (BYTE)g_floatOpacity,
-                                   LWA_COLORKEY | LWA_ALPHA);
-    else
-        SetLayeredWindowAttributes(g_bar, RGB(0, 0, 0), 255, LWA_COLORKEY);
-}
-
-static void Refresh() {
-    LoadSettings();
-    Sample();
-    if (!g_bar) return;
-    if (g_dirty) {
-        ApplyLook();
-        g_dirty = false;
-    }
-    if (g_floating) {
-        FloatBar();
-    } else {
-        if (g_rgnSet) { SetWindowRgn(g_bar, nullptr, TRUE); g_rgnSet = false; }
-        DockBar();
-    }
-    InvalidateRect(g_bar, nullptr, FALSE);
-}
-
-static HHOOK g_mh = nullptr;
-static bool g_swallowRUp = false;
-static bool g_wasInside = false;
-static POINT g_mousePt = {};
-static int g_tipShownIdx = -1;
-
-static void ShowTrackTip(int idx, POINT pt) {
-    if (!g_tip) return;
-    TOOLINFOW ti = {};
-    ti.cbSize = TTTOOLINFOW_V2_SIZE;
-    ti.hwnd = g_bar;
-    ti.uId = 100;
-    if (idx < 0 || g_itemKind[idx] < 2) {
-        if (g_tipShownIdx != -1) SendMessageW(g_tip, TTM_TRACKACTIVATE, FALSE, (LPARAM)&ti);
-        g_tipShownIdx = -1;
-        return;
-    }
-    if (g_tipShownIdx == idx) return;
-    RECT br;
-    GetWindowRect(g_bar, &br);
-    int y = br.top > 140 ? br.top - 110 : br.bottom + 8;
-    BuildTip(g_itemKind[idx]);
-    ti.lpszText = g_tipText;
-    SendMessageW(g_tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
-    SendMessageW(g_tip, TTM_TRACKPOSITION, 0, MAKELPARAM(pt.x + 12, y));
-    SendMessageW(g_tip, TTM_TRACKACTIVATE, TRUE, (LPARAM)&ti);
-    g_tipShownIdx = idx;
-}
-
-static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
-    if (nCode == HC_ACTION && g_bar && IsWindowVisible(g_bar)) {
-        MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
-        RECT r;
-        GetWindowRect(g_bar, &r);
-        bool inside = PtInRect(&r, ms->pt) != 0;
-        if (wp == WM_RBUTTONDOWN && inside) {
-            g_swallowRUp = true;
-            return 1;
-        }
-        if (wp == WM_RBUTTONUP && g_swallowRUp) {
-            g_swallowRUp = false;
-            if (inside) PostMessageW(g_bar, WM_APP + 1, 0, 0);
-            return 1;
-        }
-        if (wp == WM_MOUSEMOVE && (inside || g_wasInside)) {
-            g_mousePt = ms->pt;
-            g_wasInside = inside;
-            PostMessageW(g_bar, WM_APP + 2, inside ? 1 : 0, 0);
-        }
-    }
-    return CallNextHookEx(nullptr, nCode, wp, lp);
-}
-
-static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-    case WM_PAINT: PaintBar(hwnd); 
-    case WM_ERASEBKGND: return 1;
-    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
-    case WM_APP + 1:
-        ShowTrackTip(-1, g_mousePt);
-        ShowAdapterMenu(hwnd);
-        return 0;
-    case WM_APP + 2: {
-        POINT p = g_mousePt;
-        ScreenToClient(hwnd, &p);
-        int idx = -1;
-        if (wp) {
-            for (int i = 0; i < 6; i++) {
-                if (g_itemR[i] > g_itemL[i] && p.x >= g_itemL[i] && p.x < g_itemR[i]) { idx = i; break; }
-            }
-        }
-        ShowTrackTip(idx, g_mousePt);
-        return 0;
-    }
-    case WM_RBUTTONUP: ShowAdapterMenu(hwnd); return 0;
-    case WM_NOTIFY: {
-        NMHDR* h = (NMHDR*)lp;
-        if (h->code == TTN_GETDISPINFOW) {
-            NMTTDISPINFOW* di = (NMTTDISPINFOW*)lp;
-            int idx = (int)h->idFrom;
-            g_tipText[0] = 0;
-            if (idx >= 0 && idx < 6) BuildTip(g_itemKind[idx]);
-            di->lpszText = g_tipText;
-            di->hinst = nullptr;
-        }
-        return 0;
-    }
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-    case WM_TIMER:
-        if (wp == 1) Refresh();
-              if (wp == 2 && g_bar && !g_menuOpen) {
-            HWND tray = FindTray();
-            bool covered = false;
-            for (HWND w = GetWindow(g_bar, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
-                if (w == tray) { covered = true; break; }
-            if (covered)
-                SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-        return 0;
-    case WM_DESTROY:
-        PostQuitMessage(0);
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static DWORD WINAPI UiThread(LPVOID) {
-    HINSTANCE inst = GetModuleHandleW(nullptr);
-    WNDCLASSW bc = {};
-    bc.lpfnWndProc = BarProc;
-    bc.hInstance = inst;
-    bc.lpszClassName = L"TaskbarStatsDockedBar";
-    bc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    RegisterClassW(&bc);
-
-    WNDCLASSW cc = {};
-    cc.lpfnWndProc = CtlProc;
-    cc.hInstance = inst;
-    cc.lpszClassName = L"TaskbarStatsDockedCtl";
-    RegisterClassW(&cc);
-    g_ctl = CreateWindowExW(0, cc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0,
-                            nullptr, nullptr, inst, nullptr);
-
-    g_bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-                            bc.lpszClassName, L"", WS_POPUP, 0, 0, 200, 40,
-                            nullptr, nullptr, inst, nullptr);
-
-    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_WIN95_CLASSES };
-    InitCommonControlsEx(&icc);
-    g_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
-                            WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
-                            CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
-                            g_bar, nullptr, inst, nullptr);
-    SendMessageW(g_tip, TTM_SETMAXTIPWIDTH, 0, 320);
-    for (int i = 0; i < 6; i++) {
-        TOOLINFOW ti = {};
-        ti.cbSize = TTTOOLINFOW_V2_SIZE;
-        ti.uFlags = TTF_SUBCLASS;
-        ti.hwnd = g_bar;
-        ti.uId = i;
-        ti.lpszText = LPSTR_TEXTCALLBACKW;
-        SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
-    }
-    {
-        TOOLINFOW tt = {};
-        tt.cbSize = TTTOOLINFOW_V2_SIZE;
-        tt.uFlags = TTF_TRACK | TTF_ABSOLUTE;
-        tt.hwnd = g_bar;
-        tt.uId = 100;
-        tt.lpszText = g_tipText;
-        SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&tt);
-    }
-    g_mh = SetWindowsHookExW(WH_MOUSE_LL, BarMouseHook, GetModuleHandleW(nullptr), 0);
-    LoadTotals();
-    LoadAdapterSel();
-
-    // If ETW fails the bar still runs, only the app icon stays off.
-    StartEtw();
-    if (PdhOpenQueryW(nullptr, 0, &g_q) == ERROR_SUCCESS) {
-        PdhAddEnglishCounterW(g_q, L"\\Processor(_Total)\\% Processor Time",
-                              0, &g_cpuCounter);
-        PdhCollectQueryData(g_q);
-    }
-    Refresh();
-    SetTimer(g_ctl, 1, 1000, nullptr);
-    SetTimer(g_ctl, 2, 250, nullptr);
-    SetEvent(g_ready);
-
-    MSG m;
-    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
-    }
-    if (g_mh) { UnhookWindowsHookEx(g_mh); g_mh = nullptr; }
-    if (g_bar) DestroyWindow(g_bar);
-    g_bar = nullptr;
-    StopEtw();
-    if (g_q) PdhCloseQuery(g_q);
-    g_q = nullptr;
-    UnregisterClassW(bc.lpszClassName, inst);
-    UnregisterClassW(cc.lpszClassName, inst);
-    return 0;
-}
-
-BOOL Wh_ModInit() {
-    LoadSettings();
-    g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    g_thread = CreateThread(nullptr, 0, UiThread, nullptr, 0, nullptr);
-    WaitForSingleObject(g_ready, 3000);
-    return TRUE;
-}
-
-void Wh_ModSettingsChanged() {
-    g_dirty = true;
-    if (g_ctl) PostMessageW(g_ctl, WM_TIMER, 1, 0);
-}
-
-void Wh_ModUninit() {
-    SaveTotals();
-    if (g_ctl) PostMessageW(g_ctl, WM_CLOSE, 0, 0);
-    if (g_thread) {
-        WaitForSingleObject(g_thread, 3000);
-        CloseHandle(g_thread);
-    }
-    if (g_ready) CloseHandle(g_ready);
-    g_ctl = nullptr;
-}   
