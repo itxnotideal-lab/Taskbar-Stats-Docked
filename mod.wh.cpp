@@ -857,8 +857,8 @@ static void ApplyLook();
 // Docked: the bar becomes a child of the taskbar, like TrafficMonitor.
 static void MakeBarChild(HWND tray) {
     LONG_PTR ex = GetWindowLongPtrW(g_bar, GWL_EXSTYLE);
-    ex &= ~(WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
-    ex |= WS_EX_LAYERED | WS_EX_NOACTIVATE;
+    ex &= ~(WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+    ex |= WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
     SetWindowLongPtrW(g_bar, GWL_EXSTYLE, ex);
     LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
     st &= ~WS_POPUP;
@@ -1093,6 +1093,7 @@ static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: PaintBar(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_NCHITTEST: return HTTRANSPARENT;
           case WM_NCHITTEST:
         // Docked mode only: when the left button is down, let the click fall
         // through to the window below. Right click still comes to the bar.
@@ -1115,7 +1116,6 @@ static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ShowTrackTip(idx, g_mousePt);
         return 0;
     }
-    case WM_RBUTTONUP: ShowAdapterMenu(hwnd); return 0;
     case WM_NOTIFY: {
         NMHDR* h = (NMHDR*)lp;
         if (h->code == TTN_GETDISPINFOW) {
