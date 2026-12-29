@@ -1093,6 +1093,12 @@ static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: PaintBar(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+          case WM_NCHITTEST:
+        // Docked mode only: when the left button is down, let the click fall
+        // through to the window below. Right click still comes to the bar.
+        if (!g_floating && (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000))
+            return HTTRANSPARENT;
+        return HTCLIENT;
     case WM_APP + 1:
         ShowTrackTip(-1, g_mousePt);
         ShowAdapterMenu(hwnd);
