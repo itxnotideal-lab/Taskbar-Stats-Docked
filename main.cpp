@@ -8,6 +8,7 @@
 #include <shellapi.h>
 #include "shim.h"
 #include "mod.wh.cpp"
+#include "settings_window.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -117,9 +118,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             PostMessageW(hwnd, WM_NULL, 0, 0);
             bool wasOn = (GetMenuState(m, 3, MF_BYCOMMAND) & MF_CHECKED) != 0;
             DestroyMenu(m);
-            if (cmd == 1)
-                ShellExecuteW(nullptr, L"open", SettingsPath().c_str(),
-                              nullptr, nullptr, SW_SHOWNORMAL);
+                    if (cmd == 1) OpenSettingsWindow((HINSTANCE)GetWindowLongPtrW(hwnd, GWLP_HINSTANCE));
             if (cmd == 3) SetAutostart(!wasOn);
             if (cmd == 2) DestroyWindow(hwnd);
         }
@@ -134,6 +133,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     SetProcessDPIAware();
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HANDLE mx = CreateMutexW(nullptr, TRUE, L"TaskbarStatsDockedStandalone");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
 
