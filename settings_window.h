@@ -216,8 +216,10 @@ static void OpenSettingsWindow(HINSTANCE inst) {
                                nullptr, nullptr, inst, nullptr);
     DarkTitleBar(g_setWnd);
     // Stay hidden until the page is ready, so there is no white flash.
+    bool wasMaxEarly = Wh_GetIntValue(L"setWinMax", 0) != 0;
     HWND wnd = g_setWnd;
     bool wasMax = Wh_GetIntValue(L"setWinMax", 0) != 0;
+    ShowWindow(g_setWnd, wasMaxEarly ? SW_SHOWMAXIMIZED : SW_SHOW);
 
     std::wstring userData = ExeDir() + L"webview_data";
     CreateCoreWebView2EnvironmentWithOptions(
