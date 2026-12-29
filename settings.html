@@ -33,6 +33,12 @@
   .btn.pri { background:#e8735a; border-color:#e8735a; color:#000; font-weight:600; }
   .btn.pri:hover { background:#f08a73; }
   .page { display:none; } .page.show { display:block; }
+  .adrow { cursor:pointer; }
+  .adrow:hover { background:#383838; }
+  .adrow.on { outline:1px solid #e8735a; }
+  .chk { width:18px; height:18px; border-radius:4px; border:2px solid #777; flex-shrink:0; }
+  .adrow.on .chk { background:#e8735a; border-color:#e8735a; }
+  .empty { color:#999; font-size:13px; padding:8px 2px; }
 </style>
 </head>
 <body>
@@ -90,6 +96,7 @@ const PAGES = [
   {k:'showToday', l:"Show today's traffic item", t:'bool', d:true},
   {k:'showMonth', l:'Show this month\'s traffic item', t:'bool', d:true}
  ]},
+ { name:'Adapter', adapter:true, items:[] },
  { name:'Limits', items:[
   {k:'limitSendEnabled', l:'Upload limit, show app icon', h:'Default off', t:'bool', d:false},
   {k:'limitSendValue', l:'Upload limit value (KB/s)', t:'int', d:1500},
@@ -127,24 +134,78 @@ const PAGES = [
 const VALUES = {};
 PAGES.forEach(p => p.items.forEach(i => { if (i.k) VALUES[i.k] = i.d; }));
 
+// Adapter choice. mode: 0 auto, 1 all, 2 selected names. The app fills it in.
+const AD = { mode:0, sel:[], list:[] };
+
 function swatch(prefix) {
   const map = {text:['textRed','textGreen','textBlue'], label:['labelRed','labelGreen','labelBlue'], float:['floatRed','floatGreen','floatBlue']}[prefix];
   return `rgb(${map.map(k => VALUES[k]).join(',')})`;
 }
 
+function sendAdapter() {
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.postMessage(JSON.stringify({cmd:'adapter', mode:AD.mode, names:AD.sel.join(';')}));
+  }
+}
+
+function scanAdapters() {
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.postMessage(JSON.stringify({cmd:'scan'}));
+  } else {
+    window.loadAdapters(['Ethernet','Wi-Fi 2','Tailscale']);
+  }
+}
+
+function buildAdapterPage(page) {
+  page.innerHTML = '<h2>Adapter</h2>';
+  const mk = (label, hint, on, fn) => {
+    const row = document.createElement('div');
+    row.className = 'row adrow' + (on ? ' on' : '');
+    row.innerHTML = `<div><div class="t">${label}</div>` + (hint ? `<div class="d">${hint}</div>` : '') + `</div><div class="chk"></div>`;
+    row.onclick = () => { fn(); sendAdapter(); build(); };
+    page.appendChild(row);
+  };
+  mk('Auto (busiest adapter)', 'Follows whichever adapter is moving the most data', AD.mode === 0, () => { AD.mode = 0; AD.sel = []; });
+  mk('All adapters added together', '', AD.mode === 1, () => { AD.mode = 1; AD.sel = []; });
+  page.insertAdjacentHTML('beforeend', '<h3>Pick one or more adapters</h3>');
+  if (!AD.list.length) page.insertAdjacentHTML('beforeend', '<div class="empty">No list yet. Press Scan adapters.</div>');
+  AD.list.forEach(name => {
+    const on = AD.mode === 2 && AD.sel.some(s => s.toLowerCase() === name.toLowerCase());
+    mk(name, '', on, () => {
+      if (AD.mode !== 2) AD.sel = [];
+      const low = name.toLowerCase();
+      const at = AD.sel.findIndex(s => s.toLowerCase() === low);
+      if (at >= 0) AD.sel.splice(at, 1); else AD.sel.push(name);
+      AD.mode = AD.sel.length ? 2 : 0;
+    });
+  });
+  const b = document.createElement('button');
+  b.className = 'btn';
+  b.style.marginTop = '12px';
+  b.textContent = 'Scan adapters';
+  b.onclick = scanAdapters;
+  page.appendChild(b);
+}
+
 function build() {
   const side = document.getElementById('side');
   const content = document.getElementById('content');
+  const scrollTop = content.scrollTop;
   side.querySelectorAll('.item').forEach(e => e.remove());
   content.innerHTML = '';
   PAGES.forEach((p, idx) => {
     const nav = document.createElement('div');
     nav.className = 'item' + (idx === window.curPage ? ' sel' : '');
     nav.textContent = p.name;
-    nav.onclick = () => { window.curPage = idx; build(); };
+    nav.onclick = () => { window.curPage = idx; build(); if (p.adapter) scanAdapters(); };
     side.appendChild(nav);
     const page = document.createElement('div');
     page.className = 'page' + (idx === window.curPage ? ' show' : '');
+    if (p.adapter) {
+      buildAdapterPage(page);
+      content.appendChild(page);
+      return;
+    }
     page.innerHTML = `<h2>${p.name}</h2>`;
     p.items.forEach(i => {
       if (i.g) { page.insertAdjacentHTML('beforeend', `<h3>${i.g}</h3>`); return; }
@@ -179,6 +240,7 @@ function build() {
     });
     content.appendChild(page);
   });
+  content.scrollTop = scrollTop;
 }
 
 window.curPage = 0;
@@ -190,8 +252,17 @@ function flash(text) {
 }
 
 // The app calls this once to fill the page with the saved values.
+// It may also carry adMode (0, 1, 2) and adNames (names joined by semicolons).
 window.loadSettings = function (obj) {
   Object.keys(obj).forEach(k => { if (k in VALUES) VALUES[k] = obj[k]; });
+  if ('adMode' in obj) AD.mode = obj.adMode | 0;
+  if ('adNames' in obj) AD.sel = obj.adNames ? String(obj.adNames).split(';').filter(Boolean) : [];
+  build();
+};
+
+// The app calls this with the adapter names it found when you press Scan adapters.
+window.loadAdapters = function (names) {
+  AD.list = names || [];
   build();
 };
 
