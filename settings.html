@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Taskbar Stats Settings</title>
+<style>
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; }
+  body { font-family:"Segoe UI",Arial,sans-serif; background:#1f1f1f; color:#eee; display:flex; user-select:none; }
+  .side { width:210px; background:#191919; padding:14px 8px; flex-shrink:0; }
+  .side .brand { font-size:13px; color:#aaa; padding:6px 12px 14px; }
+  .side .item { padding:10px 12px; border-radius:6px; margin-bottom:4px; cursor:pointer; color:#ccc; border-left:3px solid transparent; }
+  .side .item:hover { background:#242424; }
+  .side .item.sel { background:#2d2d2d; color:#fff; border-left-color:#e8735a; }
+  .main { flex:1; display:flex; flex-direction:column; background:#262626; min-width:0; }
+  .content { flex:1; overflow:auto; padding:22px 28px; }
+  h2 { margin:0 0 16px; font-weight:600; }
+  h3 { margin:22px 0 10px; font-weight:600; font-size:14px; color:#bbb; }
+  .row { background:#2f2f2f; border-radius:8px; padding:12px 16px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:16px; }
+  .row .t { font-size:14px; } .row .d { font-size:12px; color:#999; margin-top:2px; }
+  .tog { width:44px; height:22px; border-radius:11px; background:#555; position:relative; cursor:pointer; flex-shrink:0; }
+  .tog.on { background:#e8735a; }
+  .tog::after { content:''; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#111; transition:.15s; }
+  .tog.on::after { left:25px; }
+  select, input[type=number], input[type=text] { background:#1b1b1b; color:#eee; border:1px solid #555; border-radius:6px; padding:6px 8px; width:190px; font-family:inherit; }
+  select:focus, input:focus { outline:none; border-color:#e8735a; }
+  .swatch { display:inline-block; width:22px; height:22px; border-radius:5px; border:1px solid #666; vertical-align:middle; margin-right:8px; }
+  .bar { padding:12px 28px; border-top:1px solid #383838; display:flex; justify-content:space-between; align-items:center; background:#222; }
+  .msg { font-size:13px; color:#8bd18b; opacity:0; transition:opacity .3s; }
+  .btns { display:flex; gap:10px; }
+  .btn { padding:8px 24px; border-radius:6px; border:1px solid #555; background:#2f2f2f; color:#eee; cursor:pointer; font-family:inherit; }
+  .btn:hover { background:#383838; }
+  .btn.pri { background:#e8735a; border-color:#e8735a; color:#000; font-weight:600; }
+  .btn.pri:hover { background:#f08a73; }
+  .page { display:none; } .page.show { display:block; }
+</style>
+</head>
+<body>
+<div class="side" id="side">
+  <div class="brand">Taskbar Stats</div>
+</div>
+<div class="main">
+  <div class="content" id="content"></div>
+  <div class="bar">
+    <div class="msg" id="msg">Applied</div>
+    <div class="btns"><button class="btn" id="reset">Reset to defaults</button><button class="btn pri" id="apply">Apply</button></div>
+  </div>
+</div>
+
+<script>
+// Each setting: key, label, type (bool/int/text/select), default, optional hint, options, min, max
+const PAGES = [
+ { name:'Display', items:[
+  {k:'placement', l:'Where to show the bar', t:'select', d:'taskbar', o:[['taskbar','Inside the taskbar'],['floating','Floating on screen with a background']]},
+  {k:'side', l:'Where to sit in the taskbar', t:'select', d:'left', o:[['left','Left, next to the Start button side'],['right','Right, left of the notification area']]},
+  {k:'unit', l:'Speed unit', t:'select', d:'bytes', o:[['bytes','Bytes (KB/s, MB/s)'],['bits','Bits (Kbps, Mbps)']]},
+  {k:'offsetX', l:'Distance from that edge (px)', t:'int', d:8},
+  {k:'offsetY', l:'Vertical nudge (px, negative = up)', t:'int', d:0},
+  {k:'height', l:'Height (px)', h:'0 = same as the taskbar', t:'int', d:0},
+  {k:'flyout', l:'Click an item to open the detail flyout', t:'bool', d:true},
+  {k:'flyoutWidth', l:'Flyout width (px)', t:'int', d:340},
+  {k:'graphHeight', l:'Flyout graph height (px)', t:'int', d:110}
+ ]},
+ { name:'Text', items:[
+  {k:'fontName', l:'Font', t:'text', d:'Segoe UI'},
+  {k:'fontWeight', l:'Value text weight', t:'select', d:'semibold', o:[['normal','Normal'],['medium','Medium'],['semibold','Semi-bold'],['bold','Bold']]},
+  {k:'valueSize', l:'Value text size (px)', t:'int', d:13},
+  {k:'labelSize', l:'Label text size (px)', t:'int', d:10},
+  {k:'iconScale', l:'Icon size (percent)', t:'int', d:80},
+  {k:'valueOffsetY', l:'Value text vertical offset (px)', t:'int', d:0},
+  {k:'labelOffsetY', l:'Label text vertical offset (px)', t:'int', d:0},
+  {k:'iconGap', l:'Gap between icon and text (px)', t:'int', d:6},
+  {k:'itemGap', l:'Gap between items (px)', t:'int', d:18}
+ ]},
+ { name:'Colors', items:[
+  {g:'Value text'},
+  {k:'textRed', l:'Value text red (0-255)', t:'int', d:245, c:'text'},
+  {k:'textGreen', l:'Value text green (0-255)', t:'int', d:245, c:'text'},
+  {k:'textBlue', l:'Value text blue (0-255)', t:'int', d:245, c:'text'},
+  {g:'Label text'},
+  {k:'labelRed', l:'Label text red (0-255)', t:'int', d:200, c:'label'},
+  {k:'labelGreen', l:'Label text green (0-255)', t:'int', d:195, c:'label'},
+  {k:'labelBlue', l:'Label text blue (0-255)', t:'int', d:190, c:'label'}
+ ]},
+ { name:'Items', items:[
+  {k:'showCpu', l:'Show CPU', t:'bool', d:true},
+  {k:'showMemory', l:'Show memory', t:'bool', d:true},
+  {k:'showSend', l:'Show upload speed', t:'bool', d:true},
+  {k:'showReceive', l:'Show download speed', t:'bool', d:true},
+  {k:'showToday', l:"Show today's traffic item", t:'bool', d:true},
+  {k:'showMonth', l:'Show this month\'s traffic item', t:'bool', d:true}
+ ]},
+ { name:'Limits', items:[
+  {k:'limitSendEnabled', l:'Upload limit, show app icon', h:'Default off', t:'bool', d:false},
+  {k:'limitSendValue', l:'Upload limit value (KB/s)', t:'int', d:1500},
+  {k:'limitRecvEnabled', l:'Download limit, show app icon', h:'Default off', t:'bool', d:false},
+  {k:'limitRecvValue', l:'Download limit value (KB/s)', t:'int', d:1500}
+ ]},
+ { name:'Floating', items:[
+  {k:'floatMonitor', l:'Which monitor', h:'Numbered left to right', t:'select', d:'primary', o:[['primary','Primary monitor'],['m1','Monitor 1 (leftmost)'],['m2','Monitor 2'],['m3','Monitor 3'],['m4','Monitor 4']]},
+  {k:'floatCorner', l:'Which corner', t:'select', d:'topright', o:[['topleft','Top left'],['topright','Top right'],['bottomleft','Bottom left'],['bottomright','Bottom right']]},
+  {k:'floatOpacity', l:'Background opacity (40-255)', t:'int', d:235},
+  {k:'floatMargin', l:'Distance from the screen edge (px)', t:'int', d:8},
+  {k:'floatRadius', l:'Corner roundness (px, 0 = square)', t:'int', d:10},
+  {g:'Background color'},
+  {k:'floatRed', l:'Background red (0-255)', t:'int', d:28, c:'float'},
+  {k:'floatGreen', l:'Background green (0-255)', t:'int', d:28, c:'float'},
+  {k:'floatBlue', l:'Background blue (0-255)', t:'int', d:28, c:'float'}
+ ]},
+ { name:'Spacing', items:[
+  {g:'Taskbar mode padding'},
+  {k:'padding', l:'Padding, left (px)', t:'int', d:8},
+  {k:'rightPadding', l:'Padding, right (px)', t:'int', d:8},
+  {k:'tbPadTop', l:'Padding, top (px)', t:'int', d:0},
+  {k:'tbPadBottom', l:'Padding, bottom (px)', t:'int', d:0},
+  {k:'tbPadAll', l:'Padding, all four sides at once', h:'-1 = off', t:'int', d:-1},
+  {g:'Floating mode padding'},
+  {k:'floatPadLeft', l:'Padding, left (px)', t:'int', d:10},
+  {k:'floatPadRight', l:'Padding, right (px)', t:'int', d:10},
+  {k:'floatPadTop', l:'Padding, top (px)', t:'int', d:6},
+  {k:'floatPadBottom', l:'Padding, bottom (px)', t:'int', d:6},
+  {k:'floatPadAll', l:'Padding, all four sides at once', h:'-1 = off', t:'int', d:-1}
+ ]}
+];
+
+// Current values. The app will fill these in through window.loadSettings(obj).
+const VALUES = {};
+PAGES.forEach(p => p.items.forEach(i => { if (i.k) VALUES[i.k] = i.d; }));
+
+function swatch(prefix) {
+  const map = {text:['textRed','textGreen','textBlue'], label:['labelRed','labelGreen','labelBlue'], float:['floatRed','floatGreen','floatBlue']}[prefix];
+  return `rgb(${map.map(k => VALUES[k]).join(',')})`;
+}
+
+function build() {
+  const side = document.getElementById('side');
+  const content = document.getElementById('content');
+  side.querySelectorAll('.item').forEach(e => e.remove());
+  content.innerHTML = '';
+  PAGES.forEach((p, idx) => {
+    const nav = document.createElement('div');
+    nav.className = 'item' + (idx === window.curPage ? ' sel' : '');
+    nav.textContent = p.name;
+    nav.onclick = () => { window.curPage = idx; build(); };
+    side.appendChild(nav);
+    const page = document.createElement('div');
+    page.className = 'page' + (idx === window.curPage ? ' show' : '');
+    page.innerHTML = `<h2>${p.name}</h2>`;
+    p.items.forEach(i => {
+      if (i.g) { page.insertAdjacentHTML('beforeend', `<h3>${i.g}</h3>`); return; }
+      const row = document.createElement('div');
+      row.className = 'row';
+      const left = document.createElement('div');
+      let sw = i.c ? `<span class="swatch" data-c="${i.c}" style="background:${swatch(i.c)}"></span>` : '';
+      left.innerHTML = `<div class="t">${sw}${i.l}</div>` + (i.h ? `<div class="d">${i.h}</div>` : '');
+      row.appendChild(left);
+      let ctl;
+      if (i.t === 'bool') {
+        ctl = document.createElement('div');
+        ctl.className = 'tog' + (VALUES[i.k] ? ' on' : '');
+        ctl.onclick = () => { VALUES[i.k] = !VALUES[i.k]; ctl.classList.toggle('on'); };
+      } else if (i.t === 'select') {
+        ctl = document.createElement('select');
+        i.o.forEach(o => { const op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; ctl.appendChild(op); });
+        ctl.value = VALUES[i.k];
+        ctl.onchange = () => { VALUES[i.k] = ctl.value; };
+      } else if (i.t === 'int') {
+        ctl = document.createElement('input'); ctl.type = 'number'; ctl.value = VALUES[i.k];
+        ctl.oninput = () => {
+          VALUES[i.k] = ctl.value === '' ? 0 : parseInt(ctl.value, 10);
+          if (i.c) document.querySelectorAll(`.swatch[data-c="${i.c}"]`).forEach(s => s.style.background = swatch(i.c));
+        };
+      } else {
+        ctl = document.createElement('input'); ctl.type = 'text'; ctl.value = VALUES[i.k];
+        ctl.oninput = () => { VALUES[i.k] = ctl.value; };
+      }
+      row.appendChild(ctl);
+      page.appendChild(row);
+    });
+    content.appendChild(page);
+  });
+}
+
+window.curPage = 0;
+
+function flash(text) {
+  const m = document.getElementById('msg');
+  m.textContent = text; m.style.opacity = 1;
+  clearTimeout(window._t); window._t = setTimeout(() => m.style.opacity = 0, 1800);
+}
+
+// The app calls this once to fill the page with the saved values.
+window.loadSettings = function (obj) {
+  Object.keys(obj).forEach(k => { if (k in VALUES) VALUES[k] = obj[k]; });
+  build();
+};
+
+document.getElementById('apply').onclick = () => {
+  const out = {};
+  Object.keys(VALUES).forEach(k => out[k] = VALUES[k]);
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.postMessage(JSON.stringify({cmd:'apply', values:out}));
+  } else {
+    console.log(out);
+  }
+  flash('Applied');
+};
+
+document.getElementById('reset').onclick = () => {
+  PAGES.forEach(p => p.items.forEach(i => { if (i.k) VALUES[i.k] = i.d; }));
+  build();
+  flash('Defaults restored, press Apply to use them');
+};
+
+build();
+</script>
+</body>
+</html>
