@@ -1023,7 +1023,7 @@ static DWORD WINAPI UiThread(LPVOID) {
     g_ctl = CreateWindowExW(0, cc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0,
                             nullptr, nullptr, inst, nullptr);
 
-    g_bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+    g_bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                             bc.lpszClassName, L"", WS_POPUP, 0, 0, 200, 40,
                             nullptr, nullptr, inst, nullptr);
 
