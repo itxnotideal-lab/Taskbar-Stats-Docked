@@ -10,10 +10,30 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Make defaults from the mod settings
         run: python gen_defaults.py mod.wh.cpp defaults.h
+      - name: Turn settings.html into C++
+        shell: python
+        run: |
+          data = open('settings.html', 'rb').read()
+          with open('html_data.cpp', 'w') as f:
+              f.write('extern const unsigned char g_settingsHtml[] = {')
+              f.write(','.join(str(b) for b in data))
+              f.write('};\n')
+              f.write('extern const unsigned int g_settingsHtmlLen = %d;\n' % len(data))
+      - name: Get WebView2 SDK
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.3351.48 -OutFile wv2.zip
+          Expand-Archive wv2.zip wv2
+      - name: Compile resources
+        shell: cmd
+        run: |
+          if exist app.rc rc /nologo app.rc
       - name: Compile
         shell: cmd
         run: |
-          cl /nologo /O2 /EHsc /std:c++17 /utf-8 /W1 main.cpp /Fe:TaskbarStats.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
+          set RES=
+          if exist app.res set RES=app.res
+          cl /nologo /O2 /EHsc /std:c++17 /utf-8 /W1 /Iwv2\build\native\include main.cpp html_data.cpp %RES% /Fe:TaskbarStats.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'" wv2\build\native\x64\WebView2LoaderStatic.lib
       - uses: actions/upload-artifact@v4
         with:
           name: TaskbarStats
