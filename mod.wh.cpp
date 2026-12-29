@@ -962,7 +962,7 @@ static void ApplyLook() {
 }
 
 static void Refresh() {
-    LoadSettings();
+    if (g_dirty) LoadSettings();
     Sample();
     if (!g_bar) return;
     if (g_dirty) {
@@ -979,6 +979,8 @@ static void Refresh() {
 }
 
 static HHOOK g_mh = nullptr;
+static HANDLE g_hookThread = nullptr;
+static DWORD g_hookTid = 0;
 static bool g_swallowRUp = false;
 static bool g_wasInside = false;
 static POINT g_mousePt = {};
@@ -1022,7 +1024,7 @@ static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
                     break;
                 }
             }
-            if (!onMenu) EndMenu();
+            if (!onMenu && g_ctl) PostMessageW(g_ctl, WM_APP + 3, 0, 0);
         }
         if (IsWindowVisible(g_bar)) {
             RECT r;
@@ -1045,6 +1047,18 @@ static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
         }
     }
     return CallNextHookEx(nullptr, nCode, wp, lp);
+}
+
+static DWORD WINAPI HookThread(LPVOID) {
+    MSG m;
+    PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE);
+    g_mh = SetWindowsHookExW(WH_MOUSE_LL, BarMouseHook, GetModuleHandleW(nullptr), 0);
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    if (g_mh) { UnhookWindowsHookEx(g_mh); g_mh = nullptr; }
+    return 0;
 }
 
 static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1100,6 +1114,9 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         return 0;
+    case WM_APP + 3:
+        EndMenu();
+        return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -1153,7 +1170,7 @@ static DWORD WINAPI UiThread(LPVOID) {
         tt.lpszText = g_tipText;
         SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&tt);
     }
-    g_mh = SetWindowsHookExW(WH_MOUSE_LL, BarMouseHook, GetModuleHandleW(nullptr), 0);
+    g_hookThread = CreateThread(nullptr, 0, HookThread, nullptr, 0, &g_hookTid);
     LoadTotals();
     LoadAdapterSel();
 
@@ -1173,7 +1190,12 @@ static DWORD WINAPI UiThread(LPVOID) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
-    if (g_mh) { UnhookWindowsHookEx(g_mh); g_mh = nullptr; }
+    if (g_hookThread) {
+        PostThreadMessageW(g_hookTid, WM_QUIT, 0, 0);
+        WaitForSingleObject(g_hookThread, 2000);
+        CloseHandle(g_hookThread);
+        g_hookThread = nullptr;
+    }
     if (g_bar) DestroyWindow(g_bar);
     g_bar = nullptr;
     StopEtw();
@@ -1183,7 +1205,6 @@ static DWORD WINAPI UiThread(LPVOID) {
     UnregisterClassW(cc.lpszClassName, inst);
     return 0;
 }
-
 BOOL Wh_ModInit() {
     LoadSettings();
     g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
