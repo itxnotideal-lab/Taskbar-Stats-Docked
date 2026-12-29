@@ -1123,23 +1123,8 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 1) Refresh();
         if (wp == 2 && g_bar && !g_menuOpen) {
             if (!IsWindowVisible(g_bar)) ShowWindow(g_bar, SW_SHOWNOACTIVATE);
-            if (g_floating) {
-                HWND tray = FindTray();
-                bool covered = false;
-                for (HWND w = GetWindow(g_bar, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
-                    if (w == tray) { covered = true; break; }
-                if (covered)
-                    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
-                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            } else {
-                HWND tray = FindTray();
-                bool covered = false;
-                for (HWND w = GetWindow(g_bar, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
-                    if (w == tray) { covered = true; break; }
-                if (covered)
-                    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
-                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
+            SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         return 0;
     case WM_APP + 3:
