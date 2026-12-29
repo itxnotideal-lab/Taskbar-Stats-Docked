@@ -185,6 +185,7 @@ static MEMORYSTATUSEX g_ms;
 static HWND g_ctl, g_bar, g_tray;
 static HANDLE g_thread, g_ready;
 static volatile bool g_dirty = true;
+static volatile bool g_forceHidden = false;
 
 // ---------------- Per app network speed through ETW ----------------
 
@@ -992,11 +993,13 @@ static void Refresh() {
         ApplyLook();
         g_dirty = false;
     }
-    if (g_floating) {
-        FloatBar();
-    } else {
-        if (g_rgnSet) { SetWindowRgn(g_bar, nullptr, TRUE); g_rgnSet = false; }
-        DockBar();
+    if (!g_forceHidden) {
+        if (g_floating) {
+            FloatBar();
+        } else {
+            if (g_rgnSet) { SetWindowRgn(g_bar, nullptr, TRUE); g_rgnSet = false; }
+            DockBar();
+        }
     }
     InvalidateRect(g_bar, nullptr, FALSE);
 }
@@ -1117,14 +1120,50 @@ static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static bool ShouldHideBar() {
+    QUERY_USER_NOTIFICATION_STATE s;
+    if (SUCCEEDED(SHQueryUserNotificationState(&s))) {
+        if (s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN ||
+            s == QUNS_PRESENTATION_MODE)
+            return true;
+    }
+    if (!g_floating) {
+        HWND tray = FindTray();
+        if (!tray || !IsWindowVisible(tray)) return true;
+        RECT tr, mr, ir;
+        GetWindowRect(tray, &tr);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST), &mi)) {
+            mr = mi.rcMonitor;
+            if (!IntersectRect(&ir, &tr, &mr)) return true;
+            int w = ir.right - ir.left, h = ir.bottom - ir.top;
+            if ((w < h ? w : h) < 8) return true;
+        }
+    }
+    return false;
+}
+
 static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_TIMER:
         if (wp == 1) Refresh();
         if (wp == 2 && g_bar && !g_menuOpen) {
-            if (!IsWindowVisible(g_bar)) ShowWindow(g_bar, SW_SHOWNOACTIVATE);
-            SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            bool hide = ShouldHideBar();
+            g_forceHidden = hide;
+            if (hide) {
+                if (IsWindowVisible(g_bar)) ShowWindow(g_bar, SW_HIDE);
+            } else {
+                if (!IsWindowVisible(g_bar)) ShowWindow(g_bar, SW_SHOWNOACTIVATE);
+                HWND tray = FindTray();
+                bool raise = g_floating || GetForegroundWindow() == tray;
+                for (HWND w = GetWindow(g_bar, GW_HWNDPREV); !raise && w;
+                     w = GetWindow(w, GW_HWNDPREV))
+                    if (w == tray) raise = true;
+                if (raise)
+                    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
         return 0;
     case WM_APP + 3:
