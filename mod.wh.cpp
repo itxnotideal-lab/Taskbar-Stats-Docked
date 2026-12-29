@@ -1016,9 +1016,15 @@ static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
         if (wp == WM_MOUSEMOVE) {
             bool inside = PtInRect(&g_barRect, ms->pt) != 0;
             if (inside || g_wasInside) {
+                static ULONGLONG lastPost = 0;
+                ULONGLONG t = GetTickCount64();
+                bool changed = (inside != g_wasInside);
                 g_wasInside = inside;
                 g_mousePt = ms->pt;
-                PostMessageW(g_bar, WM_APP + 2, inside ? 1 : 0, 0);
+                if (changed || t - lastPost >= 50) {
+                    lastPost = t;
+                    PostMessageW(g_bar, WM_APP + 2, inside ? 1 : 0, 0);
+                }
             }
             return CallNextHookEx(nullptr, nCode, wp, lp);
         }
