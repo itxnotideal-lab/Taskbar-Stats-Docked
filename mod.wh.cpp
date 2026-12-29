@@ -235,7 +235,7 @@ static DWORD WINAPI EtwThread(LPVOID) {
         return 1;
     }
     ProcessTrace(&g_etwTrace, 1, nullptr, nullptr);
-    return 0;
+    
 }
 
 static void StopEtwByName(const WCHAR* name) {
@@ -1015,7 +1015,7 @@ static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
 
 static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-    case WM_PAINT: PaintBar(hwnd); return 0;
+    case WM_PAINT: PaintBar(hwnd); 
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_APP + 1:
@@ -1064,7 +1064,6 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
