@@ -184,7 +184,6 @@ static MEMORYSTATUSEX g_ms;
 static HWND g_ctl, g_bar, g_tray;
 static HANDLE g_thread, g_ready;
 static volatile bool g_dirty = true;
-static RECT g_barRect = {};
 
 // ---------------- Per app network speed through ETW ----------------
 
@@ -973,7 +972,6 @@ static void Refresh() {
         if (g_rgnSet) { SetWindowRgn(g_bar, nullptr, TRUE); g_rgnSet = false; }
         DockBar();
     }
-    GetWindowRect(g_bar, &g_barRect);
     InvalidateRect(g_bar, nullptr, FALSE);
 }
 
@@ -1013,21 +1011,6 @@ static void ShowTrackTip(int idx, POINT pt) {
 static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
     if (nCode == HC_ACTION && g_bar) {
         MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
-        if (wp == WM_MOUSEMOVE) {
-            bool inside = PtInRect(&g_barRect, ms->pt) != 0;
-            if (inside || g_wasInside) {
-                static ULONGLONG lastPost = 0;
-                ULONGLONG t = GetTickCount64();
-                bool changed = (inside != g_wasInside);
-                g_wasInside = inside;
-                g_mousePt = ms->pt;
-                if (changed || t - lastPost >= 50) {
-                    lastPost = t;
-                    PostMessageW(g_bar, WM_APP + 2, inside ? 1 : 0, 0);
-                }
-            }
-            return CallNextHookEx(nullptr, nCode, wp, lp);
-        }
         if (g_menuOpen && (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)) {
             bool onMenu = false;
             HWND mw = nullptr;
@@ -1040,15 +1023,24 @@ static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
             }
             if (!onMenu && g_ctl) PostMessageW(g_ctl, WM_APP + 3, 0, 0);
         }
-        bool inside = PtInRect(&g_barRect, ms->pt) != 0;
-        if (wp == WM_RBUTTONDOWN && inside) {
-            g_swallowRUp = true;
-            return 1;
-        }
-        if (wp == WM_RBUTTONUP && g_swallowRUp) {
-            g_swallowRUp = false;
-            if (inside) PostMessageW(g_bar, WM_APP + 1, 0, 0);
-            return 1;
+        if (IsWindowVisible(g_bar)) {
+            RECT r;
+            GetWindowRect(g_bar, &r);
+            bool inside = PtInRect(&r, ms->pt) != 0;
+            if (wp == WM_RBUTTONDOWN && inside) {
+                g_swallowRUp = true;
+                return 1;
+            }
+            if (wp == WM_RBUTTONUP && g_swallowRUp) {
+                g_swallowRUp = false;
+                if (inside) PostMessageW(g_bar, WM_APP + 1, 0, 0);
+                return 1;
+            }
+            if (wp == WM_MOUSEMOVE && (inside || g_wasInside)) {
+                g_mousePt = ms->pt;
+                g_wasInside = inside;
+                PostMessageW(g_bar, WM_APP + 2, inside ? 1 : 0, 0);
+            }
         }
     }
     return CallNextHookEx(nullptr, nCode, wp, lp);
