@@ -2,7 +2,7 @@
 // @id              taskbar-stats-docked
 // @name            Taskbar Stats Docked
 // @description     CPU, memory and network stats docked inside the Windows 11 taskbar, with per app speed limit icon
-// @version         1.2.1
+// @version         1.3.0
 // @author          you
 // @include         windhawk.exe
 // @compilerOptions -lgdi32 -luser32 -liphlpapi -lpdh -ladvapi32 -ltdh -lole32 -lshell32 -lpsapi -lcomctl32
@@ -162,7 +162,6 @@
 #include <algorithm>
 #include <string>
 #include <mutex>
-#include <stdarg.h>
 
 static struct {
     int side, offX, offY, h;
@@ -210,24 +209,8 @@ struct TopApp {
 };
 static TopApp g_topUp, g_topDown;
 static std::map<std::wstring, HICON> g_iconCache;
-static void DiagLog(const WCHAR* fmt, ...) {
-    FILE* f = _wfopen(L"C:\\Users\\Public\\tbstats_etw.txt", L"a");
-    if (!f) return;
-    va_list ap;
-    va_start(ap, fmt);
-    vfwprintf(f, fmt, ap);
-    va_end(ap);
-    fwprintf(f, L"\n");
-    fclose(f);
-}
 
 static void WINAPI EtwCallback(PEVENT_RECORD ev) {
-    static volatile LONG n = 0;
-    if (InterlockedIncrement(&n) <= 20)
-        DiagLog(L"event provider=%08lx id=%u pid=%lu len=%u",
-                ev->EventHeader.ProviderId.Data1,
-                (unsigned)ev->EventHeader.EventDescriptor.Id,
-                ev->EventHeader.ProcessId, (unsigned)ev->UserDataLength);
     if (!IsEqualGUID(ev->EventHeader.ProviderId, KernelNetworkGuid)) return;
     USHORT id = ev->EventHeader.EventDescriptor.Id;
     bool send = (id == 10 || id == 26 || id == 42 || id == 58);
@@ -249,12 +232,10 @@ static DWORD WINAPI EtwThread(LPVOID) {
     lf.EventRecordCallback = EtwCallback;
     g_etwTrace = OpenTraceW(&lf);
     if (g_etwTrace == INVALID_PROCESSTRACE_HANDLE) {
-        DiagLog(L"OpenTrace failed: %lu", GetLastError());
+        Wh_Log(L"OpenTrace failed: %lu", GetLastError());
         return 1;
     }
-    DiagLog(L"OpenTrace ok");
-    ULONG pr = ProcessTrace(&g_etwTrace, 1, nullptr, nullptr);
-    DiagLog(L"ProcessTrace returned: %lu", pr);
+    ProcessTrace(&g_etwTrace, 1, nullptr, nullptr);
     return 0;
 }
 
@@ -284,6 +265,7 @@ static void StopEtw() {
 }
 
 static void StartEtw() {
+    // One fixed name, so a leftover session is always stopped first.
     wcscpy(g_sessionName, L"TaskbarStatsDockedNet");
     StopEtwByName(g_sessionName);
 
@@ -297,8 +279,8 @@ static void StartEtw() {
     g_etwProps->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
 
     ULONG rc = StartTraceW(&g_etwSession, g_sessionName, g_etwProps);
-    DiagLog(L"StartTrace rc=%lu", rc);
     if (rc != ERROR_SUCCESS) {
+        Wh_Log(L"ETW StartTrace failed: %lu", rc);
         free(g_etwProps);
         g_etwProps = nullptr;
         g_etwSession = 0;
@@ -307,9 +289,10 @@ static void StartEtw() {
     ULONG rc2 = EnableTraceEx2(g_etwSession, &KernelNetworkGuid,
                    EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                    TRACE_LEVEL_INFORMATION, 0, 0, 0, nullptr);
-    DiagLog(L"EnableTraceEx2 rc=%lu", rc2);
+    if (rc2 != ERROR_SUCCESS) Wh_Log(L"ETW EnableTraceEx2 failed: %lu", rc2);
     g_etwThread = CreateThread(nullptr, 0, EtwThread, nullptr, 0, nullptr);
 }
+
 static bool GetExePath(DWORD pid, WCHAR* out, DWORD n) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return false;
@@ -328,6 +311,7 @@ static HICON IconForExe(const WCHAR* exe) {
     return small;
 }
 
+// Picks the fastest app above the limit whose exe path can be read.
 static void UpdatePerApp(double secs) {
     std::map<DWORD, ProcBytes> snap;
     {
@@ -336,14 +320,17 @@ static void UpdatePerApp(double secs) {
     }
     TopApp bestUp, bestDown;
     for (auto& kv : snap) {
+        DWORD pid = kv.first;
+        if (pid == 0 || pid == 4) continue;
         double up = kv.second.up / secs;
         double down = kv.second.down / secs;
-        if (g.limSendOn && up > g.limSendBps && up > bestUp.bps) {
-            bestUp.pid = kv.first; bestUp.bps = up;
-        }
-        if (g.limRecvOn && down > g.limRecvBps && down > bestDown.bps) {
-            bestDown.pid = kv.first; bestDown.bps = down;
-        }
+        bool wantUp = g.limSendOn && up > g.limSendBps && up > bestUp.bps;
+        bool wantDown = g.limRecvOn && down > g.limRecvBps && down > bestDown.bps;
+        if (!wantUp && !wantDown) continue;
+        WCHAR path[MAX_PATH];
+        if (!GetExePath(pid, path, MAX_PATH)) continue;
+        if (wantUp) { bestUp.pid = pid; bestUp.bps = up; }
+        if (wantDown) { bestDown.pid = pid; bestDown.bps = down; }
     }
     auto Fill = [](TopApp& t) {
         t.icon = nullptr;
@@ -354,15 +341,6 @@ static void UpdatePerApp(double secs) {
     Fill(bestDown);
     g_topUp = bestUp;
     g_topDown = bestDown;
-  {
-    FILE* f = _wfopen(L"C:\\Users\\Public\\tbstats_log.txt", L"a");
-    if (f) {
-        fwprintf(f, L"pids=%d downPid=%lu downBps=%.0f icon=%p exe=%s\n",
-                 (int)snap.size(), bestDown.pid, bestDown.bps,
-                 (void*)bestDown.icon, bestDown.exe);
-        fclose(f);
-    }
-}
 }
 static int g_adMode = 0;
 static std::wstring g_adNames;
@@ -406,7 +384,7 @@ static void FormatBytes(ULONGLONG b, WCHAR* out, size_t n) {
     if (d >= 1e12) swprintf(out, n, L"%.2f TB", d / 1e12);
     else if (d >= 1e9) swprintf(out, n, L"%.2f GB", d / 1e9);
     else if (d >= 1e6) swprintf(out, n, L"%.1f MB", d / 1e6);
-        else swprintf(out, n, L"%.1f KB", d / 1e3);
+    else swprintf(out, n, L"%.1f KB", d / 1e3);
 }
 
 static void BuildTip(int kind) {
@@ -600,7 +578,7 @@ static void ShowAdapterMenu(HWND hwnd) {
     g_menuOpen = false;
     DestroyMenu(m);
     PostMessageW(owner, WM_NULL, 0, 0);
-    SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
+    SetWindowPos(g_bar, g_floating ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(g_bar, nullptr, FALSE);
     if (cmd == 1) {
@@ -656,6 +634,7 @@ static void ReadNetwork(double* dIn, double* dOut) {
     }
     free(tab);
 }
+
 static void Sample() {
     ULONGLONG now = GetTickCount64();
     if (g_lastTick && now - g_lastTick < 500) return;
@@ -679,7 +658,6 @@ static void Sample() {
     if (g_lastPerApp) UpdatePerApp((now - g_lastPerApp) / 1000.0);
     g_lastPerApp = now;
 }
-
 static void FormatSpeed(double bps, WCHAR* out, size_t n) {
     if (g.bytesUnit) {
         double b = bps / 8.0;
@@ -874,17 +852,45 @@ static int BarWidth(HWND hwnd) {
     ReleaseDC(hwnd, dc);
     return L.total < 60 ? 60 : L.total;
 }
+static void ApplyLook();
+
+// Docked: the bar becomes a child of the taskbar, like TrafficMonitor.
+static void MakeBarChild(HWND tray) {
+    LONG_PTR ex = GetWindowLongPtrW(g_bar, GWL_EXSTYLE);
+    ex &= ~(WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+    ex |= WS_EX_LAYERED | WS_EX_NOACTIVATE;
+    SetWindowLongPtrW(g_bar, GWL_EXSTYLE, ex);
+    LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
+    st &= ~WS_POPUP;
+    st |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
+    SetWindowLongPtrW(g_bar, GWL_STYLE, st);
+    SetParent(g_bar, tray);
+    g_tray = tray;
+    ApplyLook();
+    SetWindowPos(g_bar, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+// Floating: a normal click-through popup on top of everything.
+static void MakeBarPopup() {
+    g_tray = nullptr;
+    LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
+    st &= ~WS_CHILD;
+    st |= WS_POPUP | WS_VISIBLE;
+    SetWindowLongPtrW(g_bar, GWL_STYLE, st);
+    SetParent(g_bar, nullptr);
+    LONG_PTR ex = GetWindowLongPtrW(g_bar, GWL_EXSTYLE);
+    ex |= WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+    SetWindowLongPtrW(g_bar, GWL_EXSTYLE, ex);
+    ApplyLook();
+    SetWindowPos(g_bar, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
 
 static void DockBar() {
     HWND tray = FindTray();
-    if (!tray || !g_bar) return;
-    if (GetParent(g_bar)) {
-        SetParent(g_bar, nullptr);
-        LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
-        st &= ~WS_CHILD;
-        st |= WS_POPUP | WS_VISIBLE;
-        SetWindowLongPtrW(g_bar, GWL_STYLE, st);
-    }
+    if (!tray || !g_bar || !IsWindow(g_bar)) return;
+    if (GetParent(g_bar) != tray) MakeBarChild(tray);
     g_tray = tray;
     RECT tr;
     GetWindowRect(tray, &tr);
@@ -910,10 +916,14 @@ static void DockBar() {
     GetWindowRect(g_bar, &cur);
     if (cur.left != tr.left + x || cur.top != tr.top + y ||
         cur.right - cur.left != w || cur.bottom - cur.top != h ||
-        !IsWindowVisible(g_bar))
-        SetWindowPos(g_bar, HWND_TOPMOST, tr.left + x, tr.top + y, w, h,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER);
+        !IsWindowVisible(g_bar)) {
+        // Child windows use coordinates relative to the taskbar.
+        SetWindowPos(g_bar, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else if (GetWindow(tray, GW_CHILD) != g_bar) {
+        SetWindowPos(g_bar, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 }
+
 struct MonInfo { RECT full; RECT work; bool primary; };
 
 static BOOL CALLBACK MonEnum(HMONITOR hm, HDC, LPRECT, LPARAM lp) {
@@ -948,15 +958,8 @@ static bool PickMonitor(RECT* work) {
 }
 
 static void FloatBar() {
-    if (!g_bar || g_menuOpen) return;
-    if (GetParent(g_bar)) {
-        g_tray = nullptr;
-        SetParent(g_bar, nullptr);
-        LONG_PTR st = GetWindowLongPtrW(g_bar, GWL_STYLE);
-        st &= ~WS_CHILD;
-        st |= WS_POPUP | WS_VISIBLE;
-        SetWindowLongPtrW(g_bar, GWL_STYLE, st);
-    }
+    if (!g_bar || !IsWindow(g_bar) || g_menuOpen) return;
+    if (GetParent(g_bar)) MakeBarPopup();
     RECT wa;
     if (!PickMonitor(&wa)) return;
     int w = BarWidth(g_bar);
@@ -1037,6 +1040,9 @@ static void ShowTrackTip(int idx, POINT pt) {
     g_tipShownIdx = idx;
 }
 
+// The mouse hook closes the menu on an outside click. It only swallows the
+// right click in floating mode, where the popup is click-through. In docked
+// mode the bar is a real child window and gets the right click itself.
 static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
     if (nCode == HC_ACTION && g_bar) {
         MSLLHOOKSTRUCT* ms = (MSLLHOOKSTRUCT*)lp;
@@ -1052,7 +1058,7 @@ static LRESULT CALLBACK BarMouseHook(int nCode, WPARAM wp, LPARAM lp) {
             }
             if (!onMenu && g_ctl) PostMessageW(g_ctl, WM_APP + 3, 0, 0);
         }
-        if (IsWindowVisible(g_bar)) {
+        if (g_floating && IsWindowVisible(g_bar)) {
             RECT r;
             GetWindowRect(g_bar, &r);
             bool inside = PtInRect(&r, ms->pt) != 0;
@@ -1120,27 +1126,14 @@ static LRESULT CALLBACK BarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// Fullscreen games and videos hide the floating bar. A docked bar is a child
+// of the taskbar, so it follows the taskbar and needs no check.
 static bool ShouldHideBar() {
+    if (!g_floating) return false;
     QUERY_USER_NOTIFICATION_STATE s;
-    if (SUCCEEDED(SHQueryUserNotificationState(&s))) {
-        if (s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN ||
-            s == QUNS_PRESENTATION_MODE)
-            return true;
-    }
-    if (!g_floating) {
-        HWND tray = FindTray();
-        if (!tray || !IsWindowVisible(tray)) return true;
-        RECT tr, mr, ir;
-        GetWindowRect(tray, &tr);
-        MONITORINFO mi = {};
-        mi.cbSize = sizeof(mi);
-        if (GetMonitorInfoW(MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST), &mi)) {
-            mr = mi.rcMonitor;
-            if (!IntersectRect(&ir, &tr, &mr)) return true;
-            int w = ir.right - ir.left, h = ir.bottom - ir.top;
-            if ((w < h ? w : h) < 8) return true;
-        }
-    }
+    if (SUCCEEDED(SHQueryUserNotificationState(&s)))
+        return s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN ||
+               s == QUNS_PRESENTATION_MODE;
     return false;
 }
 
@@ -1148,21 +1141,29 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_TIMER:
         if (wp == 1) Refresh();
-        if (wp == 2 && g_bar && !g_menuOpen) {
+        if (wp == 2 && g_bar && IsWindow(g_bar) && !g_menuOpen) {
             bool hide = ShouldHideBar();
             g_forceHidden = hide;
             if (hide) {
                 if (IsWindowVisible(g_bar)) ShowWindow(g_bar, SW_HIDE);
-            } else {
+            } else if (g_floating) {
                 if (!IsWindowVisible(g_bar)) ShowWindow(g_bar, SW_SHOWNOACTIVATE);
                 HWND tray = FindTray();
-                bool raise = g_floating || GetForegroundWindow() == tray;
-                for (HWND w = GetWindow(g_bar, GW_HWNDPREV); !raise && w;
-                     w = GetWindow(w, GW_HWNDPREV))
-                    if (w == tray) raise = true;
-                if (raise)
+                bool covered = false;
+                for (HWND w = GetWindow(g_bar, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+                    if (w == tray) { covered = true; break; }
+                if (covered)
                     SetWindowPos(g_bar, HWND_TOPMOST, 0, 0, 0, 0,
                                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            } else {
+                HWND tray = FindTray();
+                if (tray && IsWindowVisible(tray)) {
+                    if (GetParent(g_bar) != tray || !IsWindowVisible(g_bar))
+                        DockBar();
+                    else if (GetWindow(tray, GW_CHILD) != g_bar)
+                        SetWindowPos(g_bar, HWND_TOP, 0, 0, 0, 0,
+                                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
             }
         }
         return 0;
@@ -1248,7 +1249,7 @@ static DWORD WINAPI UiThread(LPVOID) {
         CloseHandle(g_hookThread);
         g_hookThread = nullptr;
     }
-    if (g_bar) DestroyWindow(g_bar);
+    if (g_bar && IsWindow(g_bar)) DestroyWindow(g_bar);
     g_bar = nullptr;
     StopEtw();
     if (g_q) PdhCloseQuery(g_q);
